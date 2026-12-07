@@ -93,7 +93,7 @@ textarea{min-height:80px;resize:vertical}
 <section class="band admin" id="admin" hidden>
   <div class="wrap">
     <h2 id="fTitle">إضافة كتاب جديد</h2>
-    <p class="hint">هذه اللوحة تظهر لك وحدك بصفتك مدير المكتبة. الصيغ المقبولة: PDF أو Word ‏(docx أو doc) حتى 1 غيغابايت. الملفات الكبيرة تُرفع على أجزاء تلقائيًا وتُجمع عند التنزيل كما هي تمامًا.</p>
+    <p class="hint">هذه اللوحة تظهر لك وحدك بصفتك مدير المكتبة. الصيغ المقبولة: PDF أو Word ‏(docx أو doc) حتى 1 غيغابايت. تُحفظ الكتب في Cloudflare R2 كما هي تمامًا دون أي ضغط.</p>
     <form class="form" id="form" novalidate>
       <label>عنوان الكتاب *<input type="text" id="fT" required maxlength="200"></label>
       <label>المؤلف<input type="text" id="fA" maxlength="150"></label>
@@ -251,7 +251,10 @@ async function getBlob(b,onp=()=>{}){
   return new Blob(out,{type:MIME[b.kind]});
 }
 function saveBlob(blob,name){const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000)}
+async function r2(body){const {data,error}=await sb.functions.invoke('r2-sign',{body});if(error)throw error;if(data&&data.error)throw new Error(data.error);return data}
+async function removeFiles(b){if(b.storage==='r2')await r2({action:'delete',keys:[b.file_path]});else await sb.storage.from('books').remove(pathsOf(b))}
 async function fileUrl(b,dl){
+  if(b.storage==='r2')return (await r2({action:'get',key:b.file_path,filename:dl?(b.file_name||(b.title+'.'+b.kind)):undefined})).url;
   const {data,error}=await sb.storage.from('books').createSignedUrl(b.file_path,600,dl?{download:b.file_name||(b.title+'.'+b.kind)}:undefined);
   if(error)throw error;return data.signedUrl;
 }
@@ -269,21 +272,15 @@ function resetForm(){editing=null;$('#form').reset();pickFile(null);$('#fTitle')
 
 async function upload(file){
   const k=kindOf(file.name);
-  const path=`${crypto.randomUUID()}.${k}`;
-  if(file.size<=PART){
-    const {error}=await sb.storage.from('books').upload(path,file,{contentType:MIME[k],upsert:false});
-    if(error)throw error;return {path,k,parts:1};
-  }
-  const n=Math.ceil(file.size/PART);const done=[];
-  try{
-    for(let i=0;i<n;i++){
-      $('#prog').textContent=`جارٍ رفع الملف: الجزء ${i+1} من ${n}…`;
-      const p=`${path}.part${i}`;
-      const {error}=await sb.storage.from('books').upload(p,file.slice(i*PART,(i+1)*PART),{contentType:MIME[k],upsert:false});
-      if(error)throw error;done.push(p);
-    }
-  }catch(e){if(done.length)await sb.storage.from('books').remove(done);throw e}
-  return {path,k,parts:n};
+  const key=`books/${crypto.randomUUID()}.${k}`;
+  const {url}=await r2({action:'put',key});
+  await new Promise((ok,no)=>{
+    const x=new XMLHttpRequest();x.open('PUT',url);x.setRequestHeader('Content-Type',MIME[k]);
+    x.upload.onprogress=e=>{if(e.lengthComputable)$('#prog').textContent=`جارٍ رفع الملف: ${Math.round(e.loaded/e.total*100)}% (${size(e.loaded)} من ${size(e.total)})`};
+    x.onload=()=>x.status>=200&&x.status<300?ok():no(new Error('فشل الرفع ('+x.status+')'));
+    x.onerror=()=>no(new Error('انقطع الاتصال أثناء الرفع'));x.send(file);
+  });
+  return {path:key,k,parts:1,storage:'r2'};
 }
 
 async function submit(e){
@@ -299,14 +296,14 @@ async function submit(e){
     $('#prog').textContent='جارٍ الحفظ…';
     if(editing){
       const old=books.find(b=>b.id===editing);const patch={...meta};
-      if(up)Object.assign(patch,{file_path:up.path,parts:up.parts,kind:up.k,file_name:file.name,size:file.size});
+      if(up)Object.assign(patch,{file_path:up.path,parts:up.parts,storage:up.storage,kind:up.k,file_name:file.name,size:file.size});
       const {error}=await sb.from('books').update(patch).eq('id',editing);if(error)throw error;
-      if(up&&old)await sb.storage.from('books').remove(pathsOf(old));
+      if(up&&old)await removeFiles(old);
       let m='';if(up){try{m=' '+idxMsg(await indexBook(editing,file,up.k,t=>$('#prog').textContent=t),up.k)}catch(_){m=' لكن تعذّرت فهرسة النص؛ استخدم زر «فهرسة» لاحقًا.'}}
       toast('حُفظت التعديلات.'+m);
     }else{
-      const {data:row,error}=await sb.from('books').insert({...meta,file_path:up.path,parts:up.parts,kind:up.k,file_name:file.name,size:file.size}).select('id').single();
-      if(error){await sb.storage.from('books').remove(pathsOf({file_path:up.path,parts:up.parts}));throw error}
+      const {data:row,error}=await sb.from('books').insert({...meta,file_path:up.path,parts:up.parts,storage:up.storage,kind:up.k,file_name:file.name,size:file.size}).select('id').single();
+      if(error){await removeFiles({file_path:up.path,parts:up.parts,storage:up.storage});throw error}
       let m;try{m=idxMsg(await indexBook(row.id,file,up.k,t=>$('#prog').textContent=t),up.k)}catch(_){m='لكن تعذّرت فهرسة النص؛ استخدم زر «فهرسة» لاحقًا.'}
       toast('أُضيف الكتاب إلى المكتبة '+m);
     }
@@ -326,7 +323,7 @@ async function confirmDel(){
   const b=pendingDel;$('#modal').hidden=true;pendingDel=null;if(!b)return;
   const {error}=await sb.from('books').delete().eq('id',b.id);
   if(error){toast('تعذّر الحذف.');return}
-  await sb.storage.from('books').remove(pathsOf(b));
+  await removeFiles(b);
   toast('حُذف الكتاب.');if(editing===b.id)resetForm();await load();
 }
 
