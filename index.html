@@ -173,6 +173,31 @@ function size(b){if(!b)return'';return b>1048576?(b/1048576).toFixed(1)+' ميغ
 function spine(s){let h=0;for(const c of String(s||'عام'))h=(h*31+c.charCodeAt(0))>>>0;return SPINES[h%SPINES.length]}
 function kindOf(n){n=String(n||'').toLowerCase();return n.endsWith('.pdf')?'pdf':n.endsWith('.docx')?'docx':n.endsWith('.doc')?'doc':null}
 function label(k){return k==='pdf'?'PDF':'Word'}
+const PDFJS='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+const MAMMOTH='https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js';
+const norm=s=>s.normalize('NFC').replace(/[ً-ٰٟـ]/g,'').replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').toLowerCase().replace(/\s+/g,' ').trim();
+const loaded={};
+function loadScript(src){return loaded[src]||(loaded[src]=new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>{delete loaded[src];no(new Error('تعذّر تحميل مكتبة استخراج النص'))};document.head.appendChild(s)}))}
+function splitText(t,max=1800){const out=[];let cur='';for(const p of t.split(/\n+/).map(x=>x.trim()).filter(Boolean)){if(cur&&(cur.length+p.length)>max){out.push(cur);cur=''}cur+=(cur?'\n':'')+p;while(cur.length>max*1.5){out.push(cur.slice(0,max));cur=cur.slice(max)}}if(cur)out.push(cur);return out}
+async function extract(blob,kind,onp){
+  if(kind==='pdf'){
+    await loadScript(PDFJS+'pdf.min.js');pdfjsLib.GlobalWorkerOptions.workerSrc=PDFJS+'pdf.worker.min.js';
+    const pdf=await pdfjsLib.getDocument({data:await blob.arrayBuffer(),cMapUrl:PDFJS+'cmaps/',cMapPacked:true}).promise;const out=[];
+    for(let i=1;i<=pdf.numPages;i++){const tc=await (await pdf.getPage(i)).getTextContent();const t=tc.items.map(x=>x.str+(x.hasEOL?'\n':' ')).join('').replace(/[ \t]+/g,' ').trim();if(t)out.push({page:i,text:t});if(i%5===0||i===pdf.numPages)onp(`استخراج النص: صفحة ${i} من ${pdf.numPages}`)}
+    return {chunks:out,pages:pdf.numPages};
+  }
+  if(kind==='docx'){await loadScript(MAMMOTH);onp('استخراج نص ملف Word…');const r=await mammoth.extractRawText({arrayBuffer:await blob.arrayBuffer()});return {chunks:splitText(r.value).map(t=>({page:null,text:t})),pages:null}}
+  return {chunks:[],pages:null};
+}
+async function indexBook(id,blob,kind,onp=()=>{}){
+  const {chunks,pages}=await extract(blob,kind,onp);
+  await sb.from('book_chunks').delete().eq('book_id',id);
+  const rows=chunks.map((c,i)=>({book_id:id,chunk_no:i+1,page:c.page,content:c.text,norm:norm(c.text)}));
+  for(let i=0;i<rows.length;i+=100){onp(`حفظ النص للبحث: ${Math.min(i+100,rows.length)} من ${rows.length}`);const {error}=await sb.from('book_chunks').insert(rows.slice(i,i+100));if(error)throw error}
+  await sb.from('books').update({indexed:rows.length>0,pages,chunk_count:rows.length}).eq('id',id);
+  return rows.length;
+}
+function idxMsg(n,kind){return n?`وفُهرس نصه (${n} مقطع) ليقرأه Claude.`:kind==='doc'?'لكن ملفات .doc القديمة لا يُستخرج نصها؛ احفظه docx ليقرأه Claude.':'لكن لم يُعثر فيه على نص (قد يكون مصوّرًا)، فلن يستطيع Claude قراءته.'}
 
 function showGate(){$('#gate').hidden=false;$('#lib').hidden=true;$('#admin').hidden=true;$('#role').textContent='غير مسجّل'}
 
@@ -196,6 +221,7 @@ function render(){
     <div class="row">
       <button class="btn pri" data-act="dl" data-id="${esc(b.id)}">تنزيل</button>
       ${b.kind==='pdf'?`<button class="btn" data-act="view" data-id="${esc(b.id)}">عرض</button>`:''}
+      ${isAdmin&&!b.indexed&&b.kind!=='doc'?`<button class="btn" data-act="idx" data-id="${esc(b.id)}">فهرسة</button>`:''}
       ${isAdmin?`<button class="btn" data-act="edit" data-id="${esc(b.id)}">تعديل</button><button class="btn del" data-act="del" data-id="${esc(b.id)}">حذف</button>`:''}
     </div></article>`).join('');
 }
@@ -255,11 +281,13 @@ async function submit(e){
       if(up)Object.assign(patch,{file_path:up.path,kind:up.k,file_name:file.name,size:file.size});
       const {error}=await sb.from('books').update(patch).eq('id',editing);if(error)throw error;
       if(up&&old)await sb.storage.from('books').remove([old.file_path]);
-      toast('حُفظت التعديلات.');
+      let m='';if(up){try{m=' '+idxMsg(await indexBook(editing,file,up.k,t=>$('#prog').textContent=t),up.k)}catch(_){m=' لكن تعذّرت فهرسة النص؛ استخدم زر «فهرسة» لاحقًا.'}}
+      toast('حُفظت التعديلات.'+m);
     }else{
-      const {error}=await sb.from('books').insert({...meta,file_path:up.path,kind:up.k,file_name:file.name,size:file.size});
+      const {data:row,error}=await sb.from('books').insert({...meta,file_path:up.path,kind:up.k,file_name:file.name,size:file.size}).select('id').single();
       if(error){await sb.storage.from('books').remove([up.path]);throw error}
-      toast('أُضيف الكتاب إلى المكتبة.');
+      let m;try{m=idxMsg(await indexBook(row.id,file,up.k,t=>$('#prog').textContent=t),up.k)}catch(_){m='لكن تعذّرت فهرسة النص؛ استخدم زر «فهرسة» لاحقًا.'}
+      toast('أُضيف الكتاب إلى المكتبة '+m);
     }
     resetForm();await load();
   }catch(err){$('#prog').textContent='';toast('تعذّر الحفظ: '+(err&&err.message||'خطأ غير معروف'))}
@@ -289,6 +317,10 @@ $('#shelf').addEventListener('click',async e=>{
     const w=a==='view'?window.open('','_blank'):null;
     try{const u=await fileUrl(b,a==='dl');if(w)w.location=u;else location.href=u}
     catch(_){if(w)w.close();toast('تعذّر فتح الملف.')}
+  }else if(a==='idx'&&isAdmin){
+    btn.disabled=true;
+    try{const r=await fetch(await fileUrl(b,false));if(!r.ok)throw 0;const n=await indexBook(b.id,await r.blob(),b.kind,t=>btn.textContent=t.split(':')[0]+'…');toast(n?`فُهرس «${b.title}» (${n} مقطع).`:'لم يُعثر على نص في هذا الملف (قد يكون مصوّرًا).');await load()}
+    catch(_){toast('تعذّرت الفهرسة.');btn.disabled=false;btn.textContent='فهرسة'}
   }else if(a==='edit'&&isAdmin)startEdit(b);
   else if(a==='del'&&isAdmin){pendingDel=b;$('#mP').textContent=`سيُحذف «${b.title}» وملفه نهائيًا ولن يستطيع أحد تنزيله بعد الآن.`;$('#modal').hidden=false;$('#mNo').focus()}
 });

@@ -54,3 +54,38 @@ create policy "signed-in users read files" on storage.objects for select to auth
 create policy "admin uploads files" on storage.objects for insert to authenticated with check (bucket_id = 'books' and (select public.is_admin()));
 create policy "admin updates files" on storage.objects for update to authenticated using (bucket_id = 'books' and (select public.is_admin()));
 create policy "admin deletes files" on storage.objects for delete to authenticated using (bucket_id = 'books' and (select public.is_admin()));
+
+-- ===== نصوص الكتب لخادم MCP =====
+alter table public.books add column if not exists indexed boolean not null default false;
+alter table public.books add column if not exists pages int;
+alter table public.books add column if not exists chunk_count int not null default 0;
+
+create table if not exists public.book_chunks (
+  id bigint generated always as identity primary key,
+  book_id uuid not null references public.books(id) on delete cascade,
+  chunk_no int not null,
+  page int,
+  content text not null,
+  norm text not null,
+  tsv tsvector generated always as (to_tsvector('simple', norm)) stored,
+  unique (book_id, chunk_no)
+);
+create index if not exists book_chunks_tsv on public.book_chunks using gin (tsv);
+create index if not exists book_chunks_book on public.book_chunks (book_id, chunk_no);
+alter table public.book_chunks enable row level security;
+create policy "signed-in users read chunks" on public.book_chunks for select to authenticated using (true);
+create policy "admin adds chunks" on public.book_chunks for insert to authenticated with check ((select public.is_admin()));
+create policy "admin deletes chunks" on public.book_chunks for delete to authenticated using ((select public.is_admin()));
+
+create or replace function public.search_chunks(q text, b uuid default null, n int default 8)
+returns table (book_id uuid, title text, author text, chunk_no int, page int, content text, rank real)
+language sql stable set search_path = '' as $$
+  select c.book_id, bk.title, bk.author, c.chunk_no, c.page, c.content,
+         ts_rank(c.tsv, websearch_to_tsquery('simple', q)) as rank
+  from public.book_chunks c join public.books bk on bk.id = c.book_id
+  where (b is null or c.book_id = b)
+    and (c.tsv @@ websearch_to_tsquery('simple', q) or c.norm like '%' || q || '%')
+  order by rank desc, c.book_id, c.chunk_no
+  limit greatest(1, least(n, 25));
+$$;
+revoke execute on function public.search_chunks(text, uuid, int) from public, anon;
