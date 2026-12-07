@@ -13,4 +13,4 @@ update public.profiles set is_admin = true where email = 'you@example.com';
 
 ## ربط المكتبة بـ Claude
 أضف موصلًا مخصصًا (Custom connector) في Claude بالرابط:
-`https://<project>.supabase.co/functions/v1/library-mcp?key=<MCP_ACCESS_KEY>`
+`https://ekrhtzwrbugcdryfkltq.supabase.co/functions/v1/library-mcp?key=<MCP_ACCESS_KEY>`
