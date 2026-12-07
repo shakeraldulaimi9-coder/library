@@ -1,4 +1,4 @@
-// خادم MCP لمكتبة المصادر: يتيح لـ Claude البحث في نصوص الكتب وقراءتها.
+// خادم MCP لمكتبة الرحيق المختوم: يتيح لـ Claude البحث في نصوص الكتب وقراءتها.
 // يُنشر كـ Supabase Edge Function (بدون تحقق JWT) ويُحمى بمفتاح سري MCP_ACCESS_KEY.
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 
@@ -7,7 +7,7 @@ const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SE
 });
 const ACCESS_KEY = Deno.env.get("MCP_ACCESS_KEY") ?? "";
 
-const INSTRUCTIONS = `هذا خادم "مكتبة المصادر". عند السؤال عن كتاب أو موضوع موجود في المكتبة:
+const INSTRUCTIONS = `هذا خادم "مكتبة الرحيق المختوم". عند السؤال عن كتاب أو موضوع موجود في المكتبة:
 - أجب فقط من نصوص الكتب التي تعيدها أدوات هذا الخادم، ولا تُضِف معلومات من خارجها.
 - ابدأ بـ search_library بكلمات مفتاحية من السؤال (جرّب صيغًا وكلمات بديلة إن لم تظهر نتائج)، ثم اقرأ ما حول المقطع بـ read_book عند الحاجة.
 - اذكر لكل معلومة اسم الكتاب ورقم الصفحة أو المقطع.
@@ -129,7 +129,7 @@ async function handle(m: any) {
       return reply({
         protocolVersion: m.params?.protocolVersion ?? "2025-06-18",
         capabilities: { tools: {} },
-        serverInfo: { name: "sources-library", title: "مكتبة المصادر", version: "1.0.0" },
+        serverInfo: { name: "sources-library", title: "مكتبة الرحيق المختوم", version: "1.0.0" },
         instructions: INSTRUCTIONS,
       });
     case "ping": return reply({});

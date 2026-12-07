@@ -1,4 +1,4 @@
--- مكتبة المصادر: جداول Supabase وصلاحياتها
+-- مكتبة الرحيق المختوم: جداول Supabase وصلاحياتها
 
 create table if not exists public.profiles (
   id uuid primary key references auth.users on delete cascade,
