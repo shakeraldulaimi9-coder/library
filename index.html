@@ -160,6 +160,7 @@ textarea{min-height:80px;resize:vertical}
 .rbar input::placeholder{color:#c9d6e3}#rPage{width:70px;text-align:center}#rFind{width:180px}
 .rpanes{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);min-height:0}
 .rpdf{overflow:auto;background:light-dark(#e9ecef,#0a1119);display:flex;justify-content:center;align-items:flex-start;padding:14px;border-inline-end:1px solid var(--line)}
+.rpdf.native{padding:0}.rpdf iframe{width:100%;height:100%;border:0;background:#fff}
 .rpdf canvas{max-width:100%;height:auto;background:#fff;box-shadow:0 4px 18px rgba(0,0,0,.25)}
 .rtext{overflow:auto;padding:22px clamp(16px,3vw,40px);background:var(--card)}
 .rhead{display:flex;justify-content:space-between;align-items:center;gap:10px;color:var(--mute);font-size:14px;margin-bottom:12px;border-bottom:1px solid var(--line);padding-bottom:8px}
@@ -180,9 +181,11 @@ textarea{min-height:80px;resize:vertical}
     <button class="btn" id="rSmall" type="button" aria-label="تصغير الخط">أ-</button><button class="btn" id="rBig" type="button" aria-label="تكبير الخط">أ+</button>
     <button class="btn" id="rCopy" type="button">نسخ الصفحة</button>
     <button class="btn" id="rWord" type="button">تنزيل النص Word</button>
+    <button class="btn" id="rView" type="button" title="يعرض الكتاب بعارض المتصفح نفسه بدقة كاملة">عرض المتصفح</button>
+    <button class="btn" id="rOcr" type="button" hidden>إعادة قراءة الصفحة</button>
   </div>
   <div class="rpanes">
-    <div class="rpdf" id="rPdf"><canvas id="rCanvas"></canvas></div>
+    <div class="rpdf" id="rPdf"><canvas id="rCanvas"></canvas><iframe id="rFrame" title="الكتاب الأصلي" hidden></iframe></div>
     <div class="rtext"><div class="rhead"><span id="rPg"></span><span id="rSrc"></span></div><div id="rText"></div></div>
   </div>
   <div class="rhits" id="rHits" hidden></div>
@@ -216,33 +219,58 @@ function size(b){if(!b)return'';return b>1048576?(b/1048576).toFixed(1)+' ميغ
 function spine(s){let h=0;for(const c of String(s||'عام'))h=(h*31+c.charCodeAt(0))>>>0;return SPINES[h%SPINES.length]}
 function kindOf(n){n=String(n||'').toLowerCase();return n.endsWith('.pdf')?'pdf':n.endsWith('.docx')?'docx':n.endsWith('.doc')?'doc':null}
 function label(k){return k==='pdf'?'PDF':'Word'}
-const PDFJS='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+const PDFJS='https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/';
 const MAMMOTH='https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js';
 const norm=s=>s.normalize('NFC').replace(/[ً-ٰٟـ]/g,'').replace(/[أإآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').toLowerCase().replace(/\s+/g,' ').trim();
 const loaded={};
 function loadScript(src){return loaded[src]||(loaded[src]=new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=()=>{delete loaded[src];no(new Error('تعذّر تحميل مكتبة استخراج النص'))};document.head.appendChild(s)}))}
 function splitText(t,max=1800){const out=[];let cur='';for(const p of t.split(/\n+/).map(x=>x.trim()).filter(Boolean)){if(cur&&(cur.length+p.length)>max){out.push(cur);cur=''}cur+=(cur?'\n':'')+p;while(cur.length>max*1.5){out.push(cur.slice(0,max));cur=cur.slice(max)}}if(cur)out.push(cur);return out}
 const TESS='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
-async function pdfjs(){await loadScript(PDFJS+'pdf.min.js');pdfjsLib.GlobalWorkerOptions.workerSrc=PDFJS+'pdf.worker.min.js';return pdfjsLib}
-async function openPdf(blob){const L=await pdfjs();return L.getDocument({data:await blob.arrayBuffer(),cMapUrl:PDFJS+'cmaps/',cMapPacked:true}).promise}
+let pdfLib=null;
+async function pdfjs(){if(!pdfLib){pdfLib=await import(PDFJS+'build/pdf.min.mjs');pdfLib.GlobalWorkerOptions.workerSrc=PDFJS+'build/pdf.worker.min.mjs'}return pdfLib}
+async function openPdf(blob){const L=await pdfjs();return L.getDocument({data:await blob.arrayBuffer(),cMapUrl:PDFJS+'cmaps/',cMapPacked:true,standardFontDataUrl:PDFJS+'standard_fonts/',useSystemFonts:true}).promise}
 let ocrW=null;
-async function ocrWorker(onp){if(!ocrW){onp('تحميل قارئ الصور (أول مرة فقط، قد يأخذ دقيقة)…');await loadScript(TESS);ocrW=await Tesseract.createWorker('ara+eng',1)}return ocrW}
-async function pageText(pdf,i,force,onp){
-  const pg=await pdf.getPage(i);
-  if(!force){const tc=await pg.getTextContent();const t=tc.items.map(x=>x.str+(x.hasEOL?'\n':' ')).join('').normalize('NFKC').replace(/[ \t]+/g,' ').trim();if(t.replace(/\s/g,'').length>=25)return {text:t,ocr:false}}
-  const v1=pg.getViewport({scale:1});const vp=pg.getViewport({scale:Math.min(3,1800/v1.width)});
-  const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
-  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
-  await pg.render({canvasContext:x,viewport:vp}).promise;
-  const w=await ocrWorker(onp);const {data}=await w.recognize(c);c.width=c.height=0;
-  return {text:String(data.text||'').replace(/[ \t]+/g,' ').trim(),ocr:true};
+async function ocrWorker(onp){if(!ocrW){onp('تحميل قارئ الصور (أول مرة فقط، قد يأخذ دقيقة)…');await loadScript(TESS);ocrW=await Tesseract.createWorker('ara+eng',1);await ocrW.setParameters({tessedit_pageseg_mode:'3',preserve_interword_spaces:'1'})}return ocrW}
+// كشف النص المخربط: حروف مركّبة مقلوبة (املبحث، يف، الإسالمية، إىل) أو نص شبه فارغ
+const STRONG=/^[وفبكل]?(اإل|األ|اآل|اال)|^[وف]?(يف|إىل|عىل)$|إسالم/u, WEAK=/^[وفبك]?امل\p{L}{3,}/u;
+function textQuality(t){
+  const letters=(t.match(/\p{L}/gu)||[]).length;
+  if(letters<40)return {ok:false,why:'قليل'};
+  const words=t.split(/[\s،.:؛()«»"']+/).filter(w=>/\p{L}/u.test(w));
+  let bad=0;for(const w of words){if(STRONG.test(w))bad+=1;else if(WEAK.test(w))bad+=.5}
+  const pua=(t.match(/[-�]/g)||[]).length;
+  if(pua>3||bad/Math.max(1,words.length)>0.01)return {ok:false,why:'مخربط'};
+  return {ok:true};
 }
-async function indexBook(id,blob,kind,onp=()=>{},force=false){
+function prepCanvas(c){ // تدرّج رمادي ثم عتبة Otsu لتنظيف الصورة قبل القراءة
+  const x=c.getContext('2d',{willReadFrequently:true});const im=x.getImageData(0,0,c.width,c.height);const d=im.data;const hist=new Array(256).fill(0);
+  for(let i=0;i<d.length;i+=4){const g=(d[i]*299+d[i+1]*587+d[i+2]*114)/1000|0;d[i]=g;hist[g]++}
+  const tot=d.length/4;let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];let sB=0,wB=0,mx=0,th=128;
+  for(let i=0;i<256;i++){wB+=hist[i];if(!wB)continue;const wF=tot-wB;if(!wF)break;sB+=i*hist[i];const mB=sB/wB,mF=(sum-sB)/wF,v=wB*wF*(mB-mF)**2;if(v>mx){mx=v;th=i}}
+  for(let i=0;i<d.length;i+=4){const v=d[i]>th?255:0;d[i]=d[i+1]=d[i+2]=v}
+  x.putImageData(im,0,0);
+}
+async function renderForOcr(pdf,i){
+  const pg=await pdf.getPage(i);const v1=pg.getViewport({scale:1});const vp=pg.getViewport({scale:Math.min(4,2400/v1.width)});
+  const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
+  const x=c.getContext('2d',{willReadFrequently:true});x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
+  await pg.render({canvasContext:x,viewport:vp}).promise;prepCanvas(c);return c;
+}
+function cleanOcr(t){return String(t||'').split('\n').map(l=>l.replace(/[ \t]+/g,' ').trim()).filter(l=>l&&!/^[^\p{L}\d]{1,3}$/u.test(l)).join('\n').replace(/\n{3,}/g,'\n\n').trim()}
+async function ocrPage(pdf,i,onp){const c=await renderForOcr(pdf,i);const w=await ocrWorker(onp);const {data}=await w.recognize(c);c.width=c.height=0;return cleanOcr(data.text)}
+async function pageText(pdf,i,force,onp){
+  if(!force){const pg=await pdf.getPage(i);const tc=await pg.getTextContent();
+    const t=tc.items.map(x=>x.str+(x.hasEOL?'\n':' ')).join('').normalize('NFKC').replace(/[​-‏‪-‮⁦-⁩­]/g,'').replace(/[ \t]+/g,' ').trim();
+    if(textQuality(t).ok)return {text:t,ocr:false}}
+  return {text:await ocrPage(pdf,i,onp),ocr:true};
+}
+async function savePage(id,n,text){await sb.from('book_chunks').delete().eq('book_id',id).eq('chunk_no',n);const {error}=await sb.from('book_chunks').insert({book_id:id,chunk_no:n,page:n,content:text,norm:norm(text)});if(error)throw error}
+async function indexBook(id,blob,kind,onp=()=>{},force=false,redo=false){
   if(kind==='pdf'){
     const pdf=await openPdf(blob);const n=pdf.numPages;
-    if(force)await sb.from('book_chunks').delete().eq('book_id',id);
+    if(force||redo)await sb.from('book_chunks').delete().eq('book_id',id);
     const done=new Set();
-    if(!force){for(let f=0;;f+=1000){const {data}=await sb.from('book_chunks').select('chunk_no').eq('book_id',id).range(f,f+999);(data||[]).forEach(r=>done.add(r.chunk_no));if(!data||data.length<1000)break}}
+    if(!force&&!redo){for(let f=0;;f+=1000){const {data}=await sb.from('book_chunks').select('chunk_no').eq('book_id',id).range(f,f+999);(data||[]).forEach(r=>done.add(r.chunk_no));if(!data||data.length<1000)break}}
     await sb.from('books').update({pages:n,chunk_count:n,indexed:false}).eq('id',id);
     let buf=[],ocrd=0;const flush=async()=>{if(!buf.length)return;const {error}=await sb.from('book_chunks').insert(buf);buf=[];if(error)throw error};
     for(let i=1;i<=n;i++){
@@ -293,6 +321,7 @@ function render(){
       <button class="btn pri" data-act="dl" data-id="${esc(b.id)}">تنزيل</button>
       ${b.kind==='pdf'?`<button class="btn" data-act="view" data-id="${esc(b.id)}">عرض</button>`:''}
       ${isAdmin&&!b.indexed&&b.kind!=='doc'?`<button class="btn" data-act="idx" data-id="${esc(b.id)}">فهرسة</button>`:''}
+      ${isAdmin&&b.indexed&&b.kind==='pdf'?`<button class="btn" data-act="redo" data-id="${esc(b.id)}" title="يعيد استخراج النص ويقرأ الصفحات المخربطة أو المصوّرة بقارئ الصور">إعادة القراءة</button>`:''}
       ${isAdmin?`<button class="btn" data-act="edit" data-id="${esc(b.id)}">تعديل</button><button class="btn del" data-act="del" data-id="${esc(b.id)}">حذف</button>`:''}
     </div></article>`).join('');
 }
@@ -425,9 +454,9 @@ async function openReader(b,page=1,hl=''){
   $('#reader').hidden=false;document.body.style.overflow='hidden';
   $('#rTitle').textContent=b.title;$('#rText').textContent='جارٍ فتح الكتاب…';$('#rFind').value=hl||'';$('#rHits').hidden=true;
   const c=$('#rCanvas');c.width=c.height=0;
-  const isPdf=b.kind==='pdf';$('#rPdf').hidden=!isPdf;$('.rpanes').style.gridTemplateColumns=isPdf?'':'1fr';
+  const isPdf=b.kind==='pdf';$('#rPdf').hidden=!isPdf;$('#rOcr').hidden=!(isAdmin&&isPdf);$('#rView').hidden=!isPdf;setNative(false);$('.rpanes').style.gridTemplateColumns=isPdf?'':'1fr';
   try{
-    const [texts,pdf]=await Promise.all([loadTexts(b),isPdf?getBlob(b,t=>$('#rText').textContent=t+'…').then(openPdf):null]);
+    const [texts,pdf]=await Promise.all([loadTexts(b),isPdf?getBlob(b,t=>$('#rText').textContent=t+'…').then(bl=>{R.url=URL.createObjectURL(bl);return openPdf(bl)}):null]);
     if(R.b!==b)return;
     R.texts=texts;R.pdf=pdf;R.total=pdf?pdf.numPages:Math.max(1,...texts.keys());
     $('#rTotal').textContent='/ '+R.total;$('#rPage').max=R.total;
@@ -443,6 +472,7 @@ async function showPage(n){
   if(t&&t.trim()){$('#rText').innerHTML=R.hl?snippetAll(t,R.hl):esc(t)}
   else{$('#rText').innerHTML=`<p class="rnote">${R.texts.size?'لا يوجد نص مقروء في هذه الصفحة.':'لم يُستخرج نص هذا الكتاب بعد. يستطيع مدير المكتبة الضغط على «فهرسة» ليُقرأ بقارئ الصور.'}</p>`}
   $('.rtext').scrollTop=0;
+  if(R.native&&R.url){$('#rFrame').src=R.url+'#page='+n+'&toolbar=0&navpanes=0';return}
   if(R.pdf){
     const pg=await R.pdf.getPage(n);if(R.page!==n)return;
     const box=$('#rPdf');const w=Math.max(200,box.clientWidth-28);const v1=pg.getViewport({scale:1});
@@ -454,8 +484,13 @@ async function showPage(n){
   }
 }
 function snippetAll(t,q){let out=esc(t);for(const w of norm(q).split(' ').filter(x=>x.length>1)){try{out=out.replace(new RegExp('('+w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','g'),'<mark>$1</mark>')}catch(_){}}return out}
-function closeReader(){R.b=null;R.pdf=null;$('#reader').hidden=true;document.body.style.overflow='';const c=$('#rCanvas');c.width=c.height=0}
+function setNative(on){R.native=on;$('#rFrame').hidden=!on;$('#rCanvas').hidden=on;$('#rPdf').classList.toggle('native',on);$('#rView').textContent=on?'عرض الصفحة':'عرض المتصفح';if(!on)$('#rFrame').removeAttribute('src')}
+function closeReader(){if(R.url){URL.revokeObjectURL(R.url);R.url=null}setNative(false);R.b=null;R.pdf=null;$('#reader').hidden=true;document.body.style.overflow='';const c=$('#rCanvas');c.width=c.height=0}
 $('#rClose').onclick=closeReader;
+$('#rView').onclick=()=>{setNative(!R.native);showPage(R.page)};
+$('#rOcr').onclick=async()=>{if(!R.pdf||!isAdmin)return;const btn=$('#rOcr'),n=R.page,b=R.b;btn.disabled=true;
+  try{const t=await ocrPage(R.pdf,n,m=>btn.textContent=m.slice(0,30));await savePage(b.id,n,t);if(R.b===b){R.texts.set(n,t);if(R.page===n)showPage(n)}toast(t?'أُعيدت قراءة الصفحة '+n+'.':'لم يُعثر على نص في صورة هذه الصفحة.')}
+  catch(_){toast('تعذّرت قراءة الصفحة.')}finally{btn.disabled=false;btn.textContent='إعادة قراءة الصفحة'}};
 $('#rPrev').onclick=()=>R.page>1&&showPage(R.page-1);
 $('#rNext').onclick=()=>R.page<R.total&&showPage(R.page+1);
 $('#rPage').onchange=e=>{const n=Math.round(+e.target.value);if(n>=1&&n<=R.total)showPage(n);else e.target.value=R.page};
@@ -493,6 +528,10 @@ $('#shelf').addEventListener('click',async e=>{
     btn.disabled=true;
     try{const n=await indexBook(b.id,await getBlob(b,t=>btn.textContent=t),b.kind,t=>btn.textContent=t.split(':')[0]+'…');toast(n?`فُهرس «${b.title}» (${n} مقطع).`:'لم يُعثر على نص في هذا الملف (قد يكون مصوّرًا).');await load()}
     catch(_){toast('تعذّرت الفهرسة.');btn.disabled=false;btn.textContent='فهرسة'}
+  }else if(a==='redo'&&isAdmin){
+    btn.disabled=true;
+    try{const n=await indexBook(b.id,await getBlob(b,t=>btn.textContent=t),b.kind,t=>btn.textContent=t.replace(/ من .*/,'…'),false,true);toast(`أُعيدت قراءة «${b.title}» (${n} صفحة).`);await load()}
+    catch(_){toast('توقفت إعادة القراءة. اضغط «فهرسة» لإكمالها من حيث توقفت.');btn.disabled=false;btn.textContent='إعادة القراءة';await load()}
   }else if(a==='edit'&&isAdmin)startEdit(b);
   else if(a==='del'&&isAdmin){pendingDel=b;$('#mP').textContent=`سيُحذف «${b.title}» وملفه نهائيًا ولن يستطيع أحد تنزيله بعد الآن.`;$('#modal').hidden=false;$('#mNo').focus()}
 });
