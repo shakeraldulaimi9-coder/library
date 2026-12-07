@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>مكتبة المصادر</title>
+<meta name="description" content="مكتبة رقمية لحفظ كتب المصادر بصيغة PDF وWord. يتصفح القرّاء الكتب ويبحثون فيها وينزّلونها، والمدير وحده يضيف الكتب ويعدّلها ويحذفها. تصميم عربي من اليمين إلى اليسار برفوف كتب ولون لازوردي وذهبي، يشبه فهرس مكتبة أو خزانة مخطوطات.">
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=IBM+Plex+Sans+Arabic:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: هادئ ووقور، خزانة كتب علمية
+   IDEA: فهرس مكتبة قديمة؛ كل كتاب كعبٌ ملوّن على رف
+   PICTURE: الرف نفسه هو الصورة: بطاقات كتب بكعوب مذهّبة
+   COLOUR and TYPE: لازوردي عميق + ذهبي + أبيض؛ أميري للعناوين وبلكس عربي للنص
+   LAYOUT: شريط علوي لازوردي، لوحة المدير، أدوات البحث، ثم الرفوف */
+:root{color-scheme:light dark;--bg:light-dark(#fbfbfa,#0e1620);--ink:light-dark(#16202b,#e9edf2);--mute:light-dark(#5b6773,#9aa7b4);--lapis:light-dark(#17324d,#132a40);--gold:light-dark(#b38a22,#d6b04a);--card:light-dark(#ffffff,#152230);--line:light-dark(#e2e5e9,#253445);--red:light-dark(#a3302a,#e0766e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "IBM Plex Sans Arabic",Tahoma,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Amiri,"Times New Roman",serif;line-height:1.15;text-wrap:balance;margin:0}
+.band{padding:clamp(24px,4vw,56px) max(5vw,16px)}.wrap{max-width:1240px;margin:0 auto}
+button,input,select,textarea{font:inherit;font-size:16px}
+.btn{min-height:44px;padding:0 18px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer;font-weight:600}
+.btn:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+.btn.pri{background:var(--lapis);color:#fff;border-color:var(--lapis)}.btn.gold{background:var(--gold);color:#16202b;border-color:var(--gold)}.btn.del{color:var(--red)}
+.btn:disabled{opacity:.55;cursor:wait}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{background:var(--lapis);color:#fff;position:relative;overflow:hidden}
+header .wrap{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:24px;align-items:end;position:relative}
+header h1{font-size:clamp(34px,5vw,52px)}header p{margin:8px 0 0;color:#c9d6e3;max-width:60ch}
+.role{display:inline-flex;gap:8px;align-items:center;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.2);padding:8px 14px;border-radius:999px;font-size:14px;white-space:nowrap}
+.role b{color:var(--gold)}
+.orn{position:absolute;inset-inline-start:-40px;bottom:-30px;width:260px;opacity:.13;pointer-events:none}
+@media(max-width:600px){header .wrap{grid-template-columns:1fr}}
+</style>
+<header class="band">
+  <svg class="orn" viewBox="0 0 200 200" aria-hidden="true"><g fill="none" stroke="#d6b04a" stroke-width="2"><circle cx="100" cy="100" r="90"/><circle cx="100" cy="100" r="60"/><path d="M100 10 L127 73 L190 100 L127 127 L100 190 L73 127 L10 100 L73 73Z"/><path d="M36 36 L100 60 L164 36 L140 100 L164 164 L100 140 L36 164 L60 100Z"/></g></svg>
+  <div class="wrap">
+    <div>
+      <h1>مكتبة المصادر</h1>
+      <p id="sub">خزانة رقمية لكتب المصادر والمراجع: تصفّح، وابحث، ونزّل ما تحتاجه بصيغة PDF أو Word.</p>
+    </div>
+    <div class="role" id="role">جارٍ التحقق من الدخول…</div>
+  </div>
+</header>
+
+<style>
+.gate{max-width:620px;margin:0 auto;text-align:center;padding:40px 20px;border:1px dashed var(--line);border-radius:16px;background:var(--card)}
+.gate h2{font-size:32px;margin-bottom:10px}.gate p{color:var(--mute);margin:0 0 6px}
+.lock{width:64px;height:64px;margin:0 auto 14px;display:block}
+</style>
+<section class="band" id="gate">
+  <div class="gate">
+    <svg class="lock" viewBox="0 0 64 64" aria-hidden="true"><rect x="12" y="28" width="40" height="30" rx="6" fill="var(--lapis)"/><path d="M20 28v-8a12 12 0 0 1 24 0v8" fill="none" stroke="var(--gold)" stroke-width="5"/><circle cx="32" cy="42" r="4" fill="var(--gold)"/></svg>
+    <h2 id="gateT">تسجيل الدخول</h2>
+    <p id="gateP">ادخل ببريدك وكلمة المرور لتصفّح المكتبة.</p>
+    <form id="auth" class="authf" novalidate>
+      <input type="email" id="aE" placeholder="البريد الإلكتروني" autocomplete="email" required dir="ltr">
+      <input type="password" id="aP" placeholder="كلمة المرور (6 أحرف على الأقل)" autocomplete="current-password" required dir="ltr">
+      <button class="btn pri" id="aGo" type="submit">دخول</button>
+      <button class="link" id="aSwap" type="button">ليس لديك حساب؟ أنشئ حسابًا جديدًا</button>
+      <span id="aMsg" role="status"></span>
+    </form>
+  </div>
+</section>
+<style>.authf{display:grid;gap:10px;margin-top:18px;text-align:start}.authf input{width:100%;min-height:44px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+.link{background:none;border:0;color:var(--gold);cursor:pointer;min-height:40px;font-weight:600}#aMsg{color:var(--mute);font-size:15px;text-align:center}
+.out{background:none;border:1px solid rgba(255,255,255,.35);color:#fff;border-radius:999px;padding:6px 12px;cursor:pointer;margin-inline-start:6px;font-size:13px}</style>
+
+<style>
+.admin{background:light-dark(#f1f4f7,#111c28);border-block:1px solid var(--line)}
+.admin h2{font-size:30px;margin-bottom:4px}.admin .hint{color:var(--mute);margin:0 0 18px;font-size:15px}
+.form{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.form label{display:grid;gap:6px;font-weight:600;font-size:14px}
+.form .wide{grid-column:1/-1}
+input[type=text],input[type=number],select,textarea{width:100%;min-height:44px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
+textarea{min-height:80px;resize:vertical}
+.drop{border:2px dashed var(--gold);border-radius:14px;padding:22px;text-align:center;background:var(--card);cursor:pointer}
+.drop.over{background:light-dark(#fbf5e3,#1d2a1f)}.drop strong{display:block;font-size:17px}.drop span{color:var(--mute);font-size:14px}
+.drop input{position:absolute;opacity:0;width:1px;height:1px}
+.actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+#prog{color:var(--mute);font-size:15px}
+@media(max-width:760px){.form{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band admin" id="admin" hidden>
+  <div class="wrap">
+    <h2 id="fTitle">إضافة كتاب جديد</h2>
+    <p class="hint">هذه اللوحة تظهر لك وحدك بصفتك مدير المكتبة. الصيغ المقبولة: PDF أو Word ‏(docx أو doc) حتى 50 ميغابايت.</p>
+    <form class="form" id="form" novalidate>
+      <label>عنوان الكتاب *<input type="text" id="fT" required maxlength="200"></label>
+      <label>المؤلف<input type="text" id="fA" maxlength="150"></label>
+      <label>التصنيف<input type="text" id="fC" list="cats" maxlength="80" placeholder="مثلًا: فقه، تفسير، لغة"></label>
+      <label>سنة النشر<input type="number" id="fY" min="0" max="2100" inputmode="numeric"></label>
+      <label class="wide">نبذة<textarea id="fN" maxlength="1500"></textarea></label>
+      <label class="drop wide" id="drop">
+        <input type="file" id="fF" accept=".pdf,.docx,.doc">
+        <strong id="dropT">اسحب ملف الكتاب هنا أو اضغط للاختيار</strong>
+        <span id="dropS">PDF أو Word</span>
+      </label>
+      <div class="actions wide">
+        <button class="btn gold" id="save" type="submit">رفع الكتاب وحفظه</button>
+        <button class="btn" id="cancel" type="button" hidden>إلغاء التعديل</button>
+        <span id="prog" role="status"></span>
+      </div>
+    </form>
+    <datalist id="cats"></datalist>
+  </div>
+</section>
+
+<style>
+.tools{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) auto;gap:12px;align-items:center;margin-bottom:22px}
+.count{color:var(--mute);font-size:15px;white-space:nowrap}
+.shelf{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:18px}
+.book{position:relative;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--line);border-radius:6px 14px 14px 6px;padding:18px 18px 16px;padding-inline-start:30px;box-shadow:0 1px 0 var(--line),0 10px 24px -18px rgba(10,30,50,.5)}
+.book::before{content:"";position:absolute;inset-block:0;inset-inline-start:0;width:16px;border-radius:0 6px 6px 0;background:var(--spine);box-shadow:inset -3px 0 0 rgba(0,0,0,.15)}
+.book::after{content:"";position:absolute;inset-inline-start:4px;top:18px;width:8px;height:2px;background:var(--gold);box-shadow:0 6px 0 var(--gold),0 calc(100% + 0px) 0 transparent}
+.book h3{font-size:22px;margin-bottom:4px;overflow-wrap:anywhere}
+.meta{color:var(--mute);font-size:14px;margin:0}
+.tag{display:inline-block;font-size:13px;padding:2px 10px;border-radius:999px;border:1px solid var(--line);margin-top:8px}
+.tag.k{font-weight:600;color:var(--spine);border-color:var(--spine)}
+.notes{font-size:15px;margin:10px 0 0;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:14px}
+.row .btn{min-height:40px;padding:0 14px;font-size:15px;text-decoration:none;display:inline-flex;align-items:center}
+.empty{text-align:center;padding:48px 16px;color:var(--mute);border:1px dashed var(--line);border-radius:14px}
+.empty h3{color:var(--ink);font-size:26px;margin-bottom:6px}
+@media(max-width:760px){.tools{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.tools input{grid-column:1/-1}}
+</style>
+<main class="band" id="lib" hidden>
+  <div class="wrap">
+    <div class="tools">
+      <input type="text" id="q" placeholder="ابحث بالعنوان أو المؤلف أو التصنيف…" aria-label="بحث">
+      <select id="cat" aria-label="التصنيف"><option value="">كل التصنيفات</option></select>
+      <select id="kind" aria-label="الصيغة"><option value="">كل الصيغ</option><option value="pdf">PDF</option><option value="docx">Word</option></select>
+      <span class="count" id="count"></span>
+    </div>
+    <div class="shelf" id="shelf"></div>
+  </div>
+</main>
+
+<style>
+.modal{position:fixed;inset:0;background:rgba(5,12,20,.55);display:grid;place-items:center;padding:16px;z-index:10}
+.box{background:var(--card);border-radius:16px;padding:24px;max-width:420px;width:100%;border:1px solid var(--line)}
+.box h3{font-size:24px;margin-bottom:8px}.box p{color:var(--mute);margin:0 0 18px}
+.toast{position:fixed;bottom:20px;inset-inline:0;margin:auto;width:max-content;max-width:calc(100% - 32px);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:10px;z-index:11;font-size:15px}
+</style>
+<div class="modal" id="modal" hidden role="dialog" aria-modal="true" aria-labelledby="mT">
+  <div class="box"><h3 id="mT">حذف الكتاب؟</h3><p id="mP"></p>
+    <div class="actions"><button class="btn pri" id="mYes" style="background:var(--red);border-color:var(--red)">حذف نهائي</button><button class="btn" id="mNo">تراجع</button></div></div>
+</div>
+<div class="toast" id="toast" hidden role="status"></div>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const MAX=50*1024*1024;
+const SPINES=['#17324d','#7a2e2a','#2f5d50','#6b4f1d','#3d3a6b','#5a2f4f','#1f4f6b','#4a5a24'];
+const MIME={pdf:'application/pdf',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',doc:'application/msword'};
+const cfg=window.LIB_CONFIG||{};
+let sb=null,isAdmin=false,books=[],editing=null,pendingDel=null,busy=false,signup=false;
+const st={q:'',cat:'',kind:''};
+
+function toast(m){const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,4200)}
+function size(b){if(!b)return'';return b>1048576?(b/1048576).toFixed(1)+' ميغابايت':Math.max(1,Math.round(b/1024))+' كيلوبايت'}
+function spine(s){let h=0;for(const c of String(s||'عام'))h=(h*31+c.charCodeAt(0))>>>0;return SPINES[h%SPINES.length]}
+function kindOf(n){n=String(n||'').toLowerCase();return n.endsWith('.pdf')?'pdf':n.endsWith('.docx')?'docx':n.endsWith('.doc')?'doc':null}
+function label(k){return k==='pdf'?'PDF':'Word'}
+
+function showGate(){$('#gate').hidden=false;$('#lib').hidden=true;$('#admin').hidden=true;$('#role').textContent='غير مسجّل'}
+
+function render(){
+  const cats=[...new Set(books.map(b=>b.category).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'ar'));
+  const cs=$('#cat');const cur=st.cat;
+  cs.innerHTML='<option value="">كل التصنيفات</option>'+cats.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
+  cs.value=cats.includes(cur)?cur:'';st.cat=cs.value;
+  $('#cats').innerHTML=cats.map(c=>`<option value="${esc(c)}">`).join('');
+  const q=st.q.trim().toLowerCase();
+  const list=books.filter(b=>(!st.cat||b.category===st.cat)&&(!st.kind||(st.kind==='docx'?b.kind!=='pdf':b.kind===st.kind))&&(!q||[b.title,b.author,b.category,b.notes].join(' ').toLowerCase().includes(q)));
+  $('#count').textContent=books.length?`${list.length} من ${books.length} كتاب`:'';
+  const sh=$('#shelf');
+  if(!books.length){sh.innerHTML=`<div class="empty" style="grid-column:1/-1"><h3>الرفوف فارغة بعد</h3><p>${isAdmin?'أضف أول كتاب من لوحة الإضافة في الأعلى.':'لم يُضِف مدير المكتبة أي كتاب حتى الآن.'}</p></div>`;return}
+  if(!list.length){sh.innerHTML='<div class="empty" style="grid-column:1/-1"><h3>لا نتائج</h3><p>جرّب كلمة بحث أخرى أو أزل التصفية.</p></div>';return}
+  sh.innerHTML=list.map(b=>`<article class="book" style="--spine:${spine(b.category)}">
+    <h3>${esc(b.title)}</h3>
+    <p class="meta">${esc(b.author||'مؤلف غير مذكور')}${b.year?' · '+esc(b.year):''}</p>
+    <div><span class="tag k">${label(b.kind)}</span> ${b.category?`<span class="tag">${esc(b.category)}</span>`:''} <span class="tag">${esc(size(b.size))}</span></div>
+    ${b.notes?`<p class="notes">${esc(b.notes)}</p>`:''}
+    <div class="row">
+      <button class="btn pri" data-act="dl" data-id="${esc(b.id)}">تنزيل</button>
+      ${b.kind==='pdf'?`<button class="btn" data-act="view" data-id="${esc(b.id)}">عرض</button>`:''}
+      ${isAdmin?`<button class="btn" data-act="edit" data-id="${esc(b.id)}">تعديل</button><button class="btn del" data-act="del" data-id="${esc(b.id)}">حذف</button>`:''}
+    </div></article>`).join('');
+}
+
+async function load(){
+  const {data,error}=await sb.from('books').select('*').order('created_at',{ascending:false});
+  if(error){toast('تعذّر تحميل الكتب.');return}
+  books=data||[];render();
+}
+
+async function enter(session){
+  if(!session){showGate();return}
+  const {data:p}=await sb.from('profiles').select('is_admin').eq('id',session.user.id).maybeSingle();
+  isAdmin=!!(p&&p.is_admin);
+  $('#role').innerHTML=(isAdmin?'<b>●</b> مدير المكتبة':'<b>●</b> قارئ · تصفّح وتنزيل')+' <button class="out" id="out" type="button">خروج</button>';
+  $('#out').onclick=()=>sb.auth.signOut();
+  $('#gate').hidden=true;$('#lib').hidden=false;$('#admin').hidden=!isAdmin;
+  await load();
+}
+
+async function fileUrl(b,dl){
+  const {data,error}=await sb.storage.from('books').createSignedUrl(b.file_path,600,dl?{download:b.file_name||(b.title+'.'+b.kind)}:undefined);
+  if(error)throw error;return data.signedUrl;
+}
+
+function pickFile(f){
+  if(!f){$('#dropT').textContent='اسحب ملف الكتاب هنا أو اضغط للاختيار';$('#dropS').textContent='PDF أو Word';return true}
+  const k=kindOf(f.name);
+  if(!k){toast('الصيغة غير مدعومة. اختر PDF أو Word.');$('#fF').value='';pickFile(null);return false}
+  if(f.size>MAX){toast('الملف أكبر من 50 ميغابايت.');$('#fF').value='';pickFile(null);return false}
+  $('#dropT').textContent=f.name;$('#dropS').textContent=label(k)+' · '+size(f.size);
+  if(!$('#fT').value.trim())$('#fT').value=f.name.replace(/\.(pdf|docx?|)$/i,'');
+  return true;
+}
+function resetForm(){editing=null;$('#form').reset();pickFile(null);$('#fTitle').textContent='إضافة كتاب جديد';$('#save').textContent='رفع الكتاب وحفظه';$('#cancel').hidden=true;$('#prog').textContent=''}
+
+async function upload(file){
+  const k=kindOf(file.name);
+  const path=`${crypto.randomUUID()}.${k}`;
+  const {error}=await sb.storage.from('books').upload(path,file,{contentType:MIME[k],upsert:false});
+  if(error)throw error;return {path,k};
+}
+
+async function submit(e){
+  e.preventDefault();if(busy)return;
+  const title=$('#fT').value.trim();const file=$('#fF').files[0];
+  if(!title){toast('اكتب عنوان الكتاب.');$('#fT').focus();return}
+  if(!editing&&!file){toast('اختر ملف الكتاب أولًا.');return}
+  const meta={title,author:$('#fA').value.trim()||null,category:$('#fC').value.trim()||null,year:$('#fY').value?Number($('#fY').value):null,notes:$('#fN').value.trim()||null};
+  busy=true;$('#save').disabled=true;
+  try{
+    let up=null;
+    if(file){$('#prog').textContent='جارٍ رفع الملف…';up=await upload(file)}
+    $('#prog').textContent='جارٍ الحفظ…';
+    if(editing){
+      const old=books.find(b=>b.id===editing);const patch={...meta};
+      if(up)Object.assign(patch,{file_path:up.path,kind:up.k,file_name:file.name,size:file.size});
+      const {error}=await sb.from('books').update(patch).eq('id',editing);if(error)throw error;
+      if(up&&old)await sb.storage.from('books').remove([old.file_path]);
+      toast('حُفظت التعديلات.');
+    }else{
+      const {error}=await sb.from('books').insert({...meta,file_path:up.path,kind:up.k,file_name:file.name,size:file.size});
+      if(error){await sb.storage.from('books').remove([up.path]);throw error}
+      toast('أُضيف الكتاب إلى المكتبة.');
+    }
+    resetForm();await load();
+  }catch(err){$('#prog').textContent='';toast('تعذّر الحفظ: '+(err&&err.message||'خطأ غير معروف'))}
+  finally{busy=false;$('#save').disabled=false}
+}
+
+function startEdit(b){
+  editing=b.id;$('#fT').value=b.title||'';$('#fA').value=b.author||'';$('#fC').value=b.category||'';$('#fY').value=b.year??'';$('#fN').value=b.notes||'';
+  $('#fF').value='';$('#dropT').textContent='الملف الحالي: '+(b.file_name||'');$('#dropS').textContent='اختر ملفًا جديدًا فقط إن أردت استبداله';
+  $('#fTitle').textContent='تعديل: '+(b.title||'');$('#save').textContent='حفظ التعديلات';$('#cancel').hidden=false;
+  $('#admin').scrollIntoView({behavior:'smooth'});
+}
+
+async function confirmDel(){
+  const b=pendingDel;$('#modal').hidden=true;pendingDel=null;if(!b)return;
+  const {error}=await sb.from('books').delete().eq('id',b.id);
+  if(error){toast('تعذّر الحذف.');return}
+  await sb.storage.from('books').remove([b.file_path]);
+  toast('حُذف الكتاب.');if(editing===b.id)resetForm();await load();
+}
+
+$('#shelf').addEventListener('click',async e=>{
+  const btn=e.target.closest('button[data-act]');if(!btn)return;
+  const b=books.find(x=>x.id===btn.dataset.id);if(!b)return;
+  const a=btn.dataset.act;
+  if(a==='dl'||a==='view'){
+    const w=a==='view'?window.open('','_blank'):null;
+    try{const u=await fileUrl(b,a==='dl');if(w)w.location=u;else location.href=u}
+    catch(_){if(w)w.close();toast('تعذّر فتح الملف.')}
+  }else if(a==='edit'&&isAdmin)startEdit(b);
+  else if(a==='del'&&isAdmin){pendingDel=b;$('#mP').textContent=`سيُحذف «${b.title}» وملفه نهائيًا ولن يستطيع أحد تنزيله بعد الآن.`;$('#modal').hidden=false;$('#mNo').focus()}
+});
+$('#mYes').addEventListener('click',confirmDel);
+$('#mNo').addEventListener('click',()=>{$('#modal').hidden=true;pendingDel=null});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#modal').hidden){$('#modal').hidden=true;pendingDel=null}});
+$('#q').addEventListener('input',e=>{st.q=e.target.value;render()});
+$('#cat').addEventListener('change',e=>{st.cat=e.target.value;render()});
+$('#kind').addEventListener('change',e=>{st.kind=e.target.value;render()});
+$('#form').addEventListener('submit',submit);
+$('#cancel').addEventListener('click',resetForm);
+$('#fF').addEventListener('change',e=>pickFile(e.target.files[0]));
+const drop=$('#drop');
+['dragenter','dragover'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.add('over')}));
+['dragleave','drop'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.remove('over')}));
+drop.addEventListener('drop',e=>{const f=e.dataTransfer.files[0];if(!f)return;const dt=new DataTransfer();dt.items.add(f);$('#fF').files=dt.files;pickFile(f)});
+
+$('#aSwap').addEventListener('click',()=>{signup=!signup;$('#aGo').textContent=signup?'إنشاء الحساب':'دخول';$('#aSwap').textContent=signup?'لديك حساب؟ سجّل الدخول':'ليس لديك حساب؟ أنشئ حسابًا جديدًا';$('#gateT').textContent=signup?'حساب جديد':'تسجيل الدخول';$('#aMsg').textContent=''});
+$('#auth').addEventListener('submit',async e=>{
+  e.preventDefault();const email=$('#aE').value.trim(),password=$('#aP').value;
+  if(!email||password.length<6){$('#aMsg').textContent='اكتب بريدًا صحيحًا وكلمة مرور من 6 أحرف على الأقل.';return}
+  $('#aGo').disabled=true;$('#aMsg').textContent='لحظة…';
+  const r=signup?await sb.auth.signUp({email,password,options:{emailRedirectTo:location.origin+location.pathname}}):await sb.auth.signInWithPassword({email,password});
+  $('#aGo').disabled=false;
+  if(r.error){$('#aMsg').textContent=r.error.message.includes('Invalid login')?'البريد أو كلمة المرور غير صحيحة.':r.error.message.includes('not confirmed')?'أكّد بريدك أولًا من الرسالة التي وصلتك.':'حدث خطأ: '+r.error.message;return}
+  if(signup&&!r.data.session){$('#aMsg').textContent='أُنشئ الحساب. افتح بريدك واضغط رابط التأكيد ثم سجّل الدخول.';return}
+  $('#aMsg').textContent='';$('#aP').value='';
+});
+
+if(!cfg.url||!cfg.key||!window.supabase){$('#gateT').textContent='الموقع غير مهيّأ بعد';$('#gateP').textContent='أضف عنوان مشروع Supabase ومفتاحه في ملف config.js.';$('#auth').hidden=true}
+else{
+  sb=supabase.createClient(cfg.url,cfg.key);
+  sb.auth.onAuthStateChange((_ev,session)=>{setTimeout(()=>enter(session),0)});
+}
+}
+</script>
+</body>
+</html>
