@@ -93,7 +93,7 @@ textarea{min-height:80px;resize:vertical}
 <section class="band admin" id="admin" hidden>
   <div class="wrap">
     <h2 id="fTitle">إضافة كتاب جديد</h2>
-    <p class="hint">هذه اللوحة تظهر لك وحدك بصفتك مدير المكتبة. الصيغ المقبولة: PDF أو Word ‏(docx أو doc) حتى 50 ميغابايت.</p>
+    <p class="hint">هذه اللوحة تظهر لك وحدك بصفتك مدير المكتبة. الصيغ المقبولة: PDF أو Word ‏(docx أو doc) حتى 1 غيغابايت. الملفات الكبيرة تُرفع على أجزاء تلقائيًا وتُجمع عند التنزيل كما هي تمامًا.</p>
     <form class="form" id="form" novalidate>
       <label>عنوان الكتاب *<input type="text" id="fT" required maxlength="200"></label>
       <label>المؤلف<input type="text" id="fA" maxlength="150"></label>
@@ -161,7 +161,7 @@ textarea{min-height:80px;resize:vertical}
 {
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const MAX=50*1024*1024;
+const MAX=1024*1024*1024;const PART=45*1024*1024;
 const SPINES=['#17324d','#7a2e2a','#2f5d50','#6b4f1d','#3d3a6b','#5a2f4f','#1f4f6b','#4a5a24'];
 const MIME={pdf:'application/pdf',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',doc:'application/msword'};
 const cfg=window.LIB_CONFIG||{};
@@ -242,6 +242,15 @@ async function enter(session){
   await load();
 }
 
+const pathsOf=b=>(b.parts||1)>1?Array.from({length:b.parts},(_,i)=>`${b.file_path}.part${i}`):[b.file_path];
+async function getBlob(b,onp=()=>{}){
+  const ps=pathsOf(b);
+  if(ps.length===1){const r=await fetch(await fileUrl(b,false));if(!r.ok)throw new Error('missing');return await r.blob()}
+  const {data,error}=await sb.storage.from('books').createSignedUrls(ps,900);if(error)throw error;
+  const out=[];for(let i=0;i<data.length;i++){onp(`تحميل الجزء ${i+1} من ${data.length}`);const r=await fetch(data[i].signedUrl);if(!r.ok)throw new Error('missing');out.push(await r.blob())}
+  return new Blob(out,{type:MIME[b.kind]});
+}
+function saveBlob(blob,name){const u=URL.createObjectURL(blob);const a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000)}
 async function fileUrl(b,dl){
   const {data,error}=await sb.storage.from('books').createSignedUrl(b.file_path,600,dl?{download:b.file_name||(b.title+'.'+b.kind)}:undefined);
   if(error)throw error;return data.signedUrl;
@@ -251,7 +260,7 @@ function pickFile(f){
   if(!f){$('#dropT').textContent='اسحب ملف الكتاب هنا أو اضغط للاختيار';$('#dropS').textContent='PDF أو Word';return true}
   const k=kindOf(f.name);
   if(!k){toast('الصيغة غير مدعومة. اختر PDF أو Word.');$('#fF').value='';pickFile(null);return false}
-  if(f.size>MAX){toast('الملف أكبر من 50 ميغابايت.');$('#fF').value='';pickFile(null);return false}
+  if(f.size>MAX){toast('الملف أكبر من 1 غيغابايت.');$('#fF').value='';pickFile(null);return false}
   $('#dropT').textContent=f.name;$('#dropS').textContent=label(k)+' · '+size(f.size);
   if(!$('#fT').value.trim())$('#fT').value=f.name.replace(/\.(pdf|docx?|)$/i,'');
   return true;
@@ -261,8 +270,20 @@ function resetForm(){editing=null;$('#form').reset();pickFile(null);$('#fTitle')
 async function upload(file){
   const k=kindOf(file.name);
   const path=`${crypto.randomUUID()}.${k}`;
-  const {error}=await sb.storage.from('books').upload(path,file,{contentType:MIME[k],upsert:false});
-  if(error)throw error;return {path,k};
+  if(file.size<=PART){
+    const {error}=await sb.storage.from('books').upload(path,file,{contentType:MIME[k],upsert:false});
+    if(error)throw error;return {path,k,parts:1};
+  }
+  const n=Math.ceil(file.size/PART);const done=[];
+  try{
+    for(let i=0;i<n;i++){
+      $('#prog').textContent=`جارٍ رفع الملف: الجزء ${i+1} من ${n}…`;
+      const p=`${path}.part${i}`;
+      const {error}=await sb.storage.from('books').upload(p,file.slice(i*PART,(i+1)*PART),{contentType:MIME[k],upsert:false});
+      if(error)throw error;done.push(p);
+    }
+  }catch(e){if(done.length)await sb.storage.from('books').remove(done);throw e}
+  return {path,k,parts:n};
 }
 
 async function submit(e){
@@ -278,14 +299,14 @@ async function submit(e){
     $('#prog').textContent='جارٍ الحفظ…';
     if(editing){
       const old=books.find(b=>b.id===editing);const patch={...meta};
-      if(up)Object.assign(patch,{file_path:up.path,kind:up.k,file_name:file.name,size:file.size});
+      if(up)Object.assign(patch,{file_path:up.path,parts:up.parts,kind:up.k,file_name:file.name,size:file.size});
       const {error}=await sb.from('books').update(patch).eq('id',editing);if(error)throw error;
-      if(up&&old)await sb.storage.from('books').remove([old.file_path]);
+      if(up&&old)await sb.storage.from('books').remove(pathsOf(old));
       let m='';if(up){try{m=' '+idxMsg(await indexBook(editing,file,up.k,t=>$('#prog').textContent=t),up.k)}catch(_){m=' لكن تعذّرت فهرسة النص؛ استخدم زر «فهرسة» لاحقًا.'}}
       toast('حُفظت التعديلات.'+m);
     }else{
-      const {data:row,error}=await sb.from('books').insert({...meta,file_path:up.path,kind:up.k,file_name:file.name,size:file.size}).select('id').single();
-      if(error){await sb.storage.from('books').remove([up.path]);throw error}
+      const {data:row,error}=await sb.from('books').insert({...meta,file_path:up.path,parts:up.parts,kind:up.k,file_name:file.name,size:file.size}).select('id').single();
+      if(error){await sb.storage.from('books').remove(pathsOf({file_path:up.path,parts:up.parts}));throw error}
       let m;try{m=idxMsg(await indexBook(row.id,file,up.k,t=>$('#prog').textContent=t),up.k)}catch(_){m='لكن تعذّرت فهرسة النص؛ استخدم زر «فهرسة» لاحقًا.'}
       toast('أُضيف الكتاب إلى المكتبة '+m);
     }
@@ -305,7 +326,7 @@ async function confirmDel(){
   const b=pendingDel;$('#modal').hidden=true;pendingDel=null;if(!b)return;
   const {error}=await sb.from('books').delete().eq('id',b.id);
   if(error){toast('تعذّر الحذف.');return}
-  await sb.storage.from('books').remove([b.file_path]);
+  await sb.storage.from('books').remove(pathsOf(b));
   toast('حُذف الكتاب.');if(editing===b.id)resetForm();await load();
 }
 
@@ -315,11 +336,15 @@ $('#shelf').addEventListener('click',async e=>{
   const a=btn.dataset.act;
   if(a==='dl'||a==='view'){
     const w=a==='view'?window.open('','_blank'):null;
-    try{const u=await fileUrl(b,a==='dl');if(w)w.location=u;else location.href=u}
-    catch(_){if(w)w.close();toast('تعذّر فتح الملف.')}
+    const old=btn.textContent;btn.disabled=true;
+    try{
+      if((b.parts||1)===1){const u=await fileUrl(b,a==='dl');if(w)w.location=u;else location.href=u}
+      else{const blob=await getBlob(b,t=>btn.textContent=t);if(w)w.location=URL.createObjectURL(blob);else saveBlob(blob,b.file_name||(b.title+'.'+b.kind))}
+    }catch(_){if(w)w.close();toast('تعذّر فتح الملف.')}
+    finally{btn.disabled=false;btn.textContent=old}
   }else if(a==='idx'&&isAdmin){
     btn.disabled=true;
-    try{const r=await fetch(await fileUrl(b,false));if(!r.ok)throw 0;const n=await indexBook(b.id,await r.blob(),b.kind,t=>btn.textContent=t.split(':')[0]+'…');toast(n?`فُهرس «${b.title}» (${n} مقطع).`:'لم يُعثر على نص في هذا الملف (قد يكون مصوّرًا).');await load()}
+    try{const n=await indexBook(b.id,await getBlob(b,t=>btn.textContent=t),b.kind,t=>btn.textContent=t.split(':')[0]+'…');toast(n?`فُهرس «${b.title}» (${n} مقطع).`:'لم يُعثر على نص في هذا الملف (قد يكون مصوّرًا).');await load()}
     catch(_){toast('تعذّرت الفهرسة.');btn.disabled=false;btn.textContent='فهرسة'}
   }else if(a==='edit'&&isAdmin)startEdit(b);
   else if(a==='del'&&isAdmin){pendingDel=b;$('#mP').textContent=`سيُحذف «${b.title}» وملفه نهائيًا ولن يستطيع أحد تنزيله بعد الآن.`;$('#modal').hidden=false;$('#mNo').focus()}

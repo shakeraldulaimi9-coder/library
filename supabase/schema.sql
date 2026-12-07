@@ -93,3 +93,4 @@ revoke execute on function public.search_chunks(text, uuid, int) from public, an
 revoke execute on function public.handle_new_user() from public, anon, authenticated;
 revoke execute on function public.is_admin() from public, anon;
 grant execute on function public.is_admin() to authenticated;
+alter table public.books add column if not exists parts int not null default 1 check (parts between 1 and 100);
