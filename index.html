@@ -842,7 +842,7 @@ async function convertScanned(file,title,onp){
   }finally{w.terminate();$('#convStopB').hidden=true;db.close()}
 }
 // نص الطبقة المخفية: فقرات وسطور بلا علامات العناوين وبلا حركات (الحركات في الطبقة تربك بعض القرّاء، والنص المشكول محفوظ في المكتبة)
-function layerText(t){return String(t||'').split('\n').map(l=>l.replace(/^#\s+/,'').trim()).filter(l=>l&&!/^ـ{4,}$/.test(l)).join('\n').replace(/[ؐ-ًؚ-ٰٟۖ-ۭـ]/g,'').replace(/ﷺ/g,'صلى الله عليه وسلم')}
+function layerText(t){return String(t||'').split('\n').map(l=>l.replace(/^#\s+/,'').trim()).filter(l=>l&&!/^ـ{4,}$/.test(l)).join('\n').replace(/[ؐ-ًؚ-ٰٟۖ-ۭـ\u200B-\u200F\u202A-\u202E\u2066-\u2069\u00AD\uFEFF]/g,'').replace(/ﷺ/g,'صلى الله عليه وسلم')}
 async function saveTexts(id,texts){
   await sb.from('book_chunks').delete().eq('book_id',id);
   const rows=texts.map((t,i)=>({book_id:id,chunk_no:i+1,page:i+1,content:t||'',norm:norm(t||''),source:'gemini'}));
