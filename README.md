@@ -4,6 +4,7 @@
 
 - `index.html` و`config.js`: الموقع.
 - `supabase/schema.sql`: الجداول وقواعد الحماية (المستخدم المسجّل يقرأ وينزّل، والمدير وحده يضيف ويعدّل ويحذف).
+- `supabase/functions/gemini`: ربط Gemini (حفظ المفتاح في الخادم، وقراءة صفحة الكتاب قراءة مضبوطة).
 - `supabase/functions/library-mcp`: خادم MCP (أدوات: list_books, search_library, read_book, get_book).
 
 ## جعل حساب ما مديرًا

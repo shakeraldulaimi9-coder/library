@@ -96,3 +96,11 @@ grant execute on function public.is_admin() to authenticated;
 alter table public.books add column if not exists parts int not null default 1 check (parts between 1 and 100);
 alter table public.books add column if not exists storage text not null default 'supabase' check (storage in ('supabase','r2'));
 grant execute on function public.search_chunks(text, uuid, int) to authenticated;
+
+-- ===== ربط Gemini =====
+-- إعدادات الخادم (مفتاح Gemini…): لا يصل إليها أحد من الموقع، وتقرؤها دالة gemini بمفتاح الخدمة.
+create table if not exists public.app_settings (key text primary key, value text not null, updated_at timestamptz not null default now());
+alter table public.app_settings enable row level security;
+revoke all on public.app_settings from anon, authenticated;
+alter table public.book_chunks add column if not exists source text not null default 'auto';
+create policy "admin updates chunks" on public.book_chunks for update to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));

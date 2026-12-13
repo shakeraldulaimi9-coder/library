@@ -88,6 +88,8 @@ textarea{min-height:80px;resize:vertical}
 .drop input{position:absolute;opacity:0;width:1px;height:1px}
 .actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 #prog{color:var(--mute);font-size:15px}
+.gem{margin-top:34px;padding-top:24px;border-top:1px solid var(--line)}.gem h2{font-size:26px;margin-bottom:6px}#gStat{color:var(--mute);font-size:15px}
+#rText .rh{display:block;font-size:1.08em;color:var(--spine,#17324d);margin:.2em 0}#rText .rfn{border:0;border-top:1px solid var(--line);width:40%;margin:.6em 0 .2em auto}
 @media(max-width:760px){.form{grid-template-columns:minmax(0,1fr)}}
 </style>
 <section class="band admin" id="admin" hidden>
@@ -113,6 +115,16 @@ textarea{min-height:80px;resize:vertical}
       </div>
     </form>
     <datalist id="cats"></datalist>
+    <div class="gem">
+      <h2>ربط Gemini لقراءة الصفحات</h2>
+      <p class="hint">يقرأ Gemini صورة الصفحة نفسها فيضبط النص العربي والآيات والحواشي ضبطًا دقيقًا. احصل على مفتاح من <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a> والصقه هنا. يُحفظ المفتاح في الخادم فقط ولا يظهر لأحد، ولا يعود إلى المتصفح.</p>
+      <div class="form">
+        <label>مفتاح Gemini API<input type="password" id="gKey" autocomplete="off" spellcheck="false" placeholder="AIza…"></label>
+        <label>النموذج<select id="gModel"><option value="gemini-2.5-flash">gemini-2.5-flash</option><option value="gemini-2.5-pro">gemini-2.5-pro</option></select></label>
+        <label class="wide chk"><input type="checkbox" id="gReaders"> السماح للقرّاء المسجّلين باستخدام زر «قراءة بـ Gemini» (يُحسب من حصة مفتاحك، ولا تُحفظ قراءاتهم)</label>
+        <div class="actions wide"><button class="btn gold" id="gSave" type="button">حفظ الربط</button><button class="btn" id="gRemove" type="button" hidden>حذف المفتاح</button><span id="gStat" role="status"></span></div>
+      </div>
+    </div>
   </div>
 </section>
 
@@ -182,6 +194,8 @@ textarea{min-height:80px;resize:vertical}
     <button class="btn" id="rCopy" type="button">نسخ الصفحة</button>
     <button class="btn" id="rWord" type="button">تنزيل النص Word</button>
     <button class="btn" id="rView" type="button" title="يعرض الكتاب بعارض المتصفح نفسه بدقة كاملة">عرض المتصفح</button>
+    <button class="btn gold" id="rGem" type="button" hidden title="يقرأ Gemini صورة الصفحة ويضبط نصها">قراءة بـ Gemini</button>
+    <button class="btn" id="rGemAll" type="button" hidden title="يقرأ بـ Gemini من هذه الصفحة إلى آخر الكتاب، ويتخطى ما قُرئ من قبل">Gemini لكل الصفحات</button>
     <button class="btn" id="rOcr" type="button" hidden>إعادة قراءة الصفحة</button>
   </div>
   <div class="rpanes">
@@ -369,7 +383,7 @@ async function pageText(P,M,i,force,onp,missing){
   }
   return {text:await ocrPage(P,i,onp),ocr:true};
 }
-async function savePage(id,n,text){await sb.from('book_chunks').delete().eq('book_id',id).eq('chunk_no',n);const {error}=await sb.from('book_chunks').insert({book_id:id,chunk_no:n,page:n,content:text,norm:norm(text)});if(error)throw error}
+async function savePage(id,n,text,source='auto'){await sb.from('book_chunks').delete().eq('book_id',id).eq('chunk_no',n);const {error}=await sb.from('book_chunks').insert({book_id:id,chunk_no:n,page:n,content:text,norm:norm(text),source});if(error)throw error}
 async function indexBook(id,blob,kind,onp=()=>{},force=false,redo=false){
   lastFonts='ok';badPages=0;fixedPages=0;
   if(kind==='pdf'){
@@ -456,7 +470,7 @@ async function enter(session){
   $('#role').innerHTML=(isAdmin?'<b>●</b> مدير المكتبة':'<b>●</b> قارئ · تصفّح وتنزيل')+' <button class="out" id="out" type="button">خروج</button>';
   $('#out').onclick=()=>sb.auth.signOut();
   $('#gate').hidden=true;$('#lib').hidden=false;$('#admin').hidden=!isAdmin;
-  await load();
+  await load();gemStatus();
 }
 
 const pathsOf=b=>(b.parts||1)>1?Array.from({length:b.parts},(_,i)=>`${b.file_path}.part${i}`):[b.file_path];
@@ -564,18 +578,18 @@ function runHits(){clearTimeout(hitTimer);const q=st.q.trim();if(norm(q).length<
   },350)}
 
 // ===== split reader =====
-const R={b:null,pdf:null,page:1,total:1,texts:new Map(),hl:'',fs:22,busy:false};
-async function loadTexts(b){const m=new Map();for(let f=0;;f+=1000){const {data,error}=await sb.from('book_chunks').select('chunk_no,content').eq('book_id',b.id).order('chunk_no').range(f,f+999);if(error)break;(data||[]).forEach(r=>m.set(r.chunk_no,r.content));if(!data||data.length<1000)break}return m}
+const R={b:null,pdf:null,page:1,total:1,texts:new Map(),srcs:new Map(),hl:'',fs:22,busy:false};
+async function loadTexts(b){const m=new Map();R.srcs=new Map();for(let f=0;;f+=1000){const {data,error}=await sb.from('book_chunks').select('chunk_no,content,source').eq('book_id',b.id).order('chunk_no').range(f,f+999);if(error)break;(data||[]).forEach(r=>{m.set(r.chunk_no,r.content);R.srcs.set(r.chunk_no,r.source)});if(!data||data.length<1000)break}return m}
 async function openReader(b,page=1,hl=''){
-  Object.assign(R,{b,pdf:null,page,hl,texts:new Map()});
+  Object.assign(R,{b,pdf:null,page,hl,texts:new Map(),srcs:new Map(),blob:null,lib:null});
   $('#reader').hidden=false;document.body.style.overflow='hidden';
   $('#rTitle').textContent=b.title;$('#rText').textContent='جارٍ فتح الكتاب…';$('#rFind').value=hl||'';$('#rHits').hidden=true;
   const c=$('#rCanvas');c.width=c.height=0;
   const isPdf=b.kind==='pdf';$('#rPdf').hidden=!isPdf;$('#rOcr').hidden=!(isAdmin&&isPdf);$('#rView').hidden=!isPdf;setNative(isPdf&&!!navigator.pdfViewerEnabled);$('.rpanes').style.gridTemplateColumns=isPdf?'':'1fr';
   try{
-    const [texts,pdf]=await Promise.all([loadTexts(b),isPdf?getBlob(b,t=>$('#rText').textContent=t+'…').then(bl=>{R.url=URL.createObjectURL(new Blob([bl],{type:'application/pdf'}));return openPdf(bl)}):null]);
+    const [texts,pdf]=await Promise.all([loadTexts(b),isPdf?getBlob(b,t=>$('#rText').textContent=t+'…').then(bl=>{R.blob=bl;R.url=URL.createObjectURL(new Blob([bl],{type:'application/pdf'}));return openPdf(bl)}):null]);
     if(R.b!==b)return;
-    R.texts=texts;R.pdf=pdf;R.total=pdf?pdf.numPages:Math.max(1,...texts.keys());
+    R.texts=texts;R.pdf=pdf;$('#rGem').hidden=!(gem.canRead&&isPdf);$('#rGemAll').hidden=!(isAdmin&&gem.canRead&&isPdf);R.total=pdf?pdf.numPages:Math.max(1,...texts.keys());
     $('#rTotal').textContent='/ '+R.total;$('#rPage').max=R.total;
     await showPage(Math.min(Math.max(1,page),R.total));
   }catch(_){ $('#rText').textContent='تعذّر فتح الكتاب. تحقّق من الاتصال وحاول مرة أخرى.'}
@@ -585,8 +599,8 @@ async function showPage(n){
   $('#rPrev').disabled=n<=1;$('#rNext').disabled=n>=R.total;
   const t=R.texts.get(n);
   $('#rPg').textContent=(R.b.kind==='pdf'?'صفحة ':'مقطع ')+n+' من '+R.total;
-  $('#rSrc').textContent=R.b.indexed?'':'النص غير مكتمل — يحتاج فهرسة';
-  if(t&&t.trim()){$('#rText').innerHTML=R.hl?snippetAll(t,R.hl):esc(t)}
+  $('#rSrc').textContent=R.srcs.get(n)==='gemini'?'قُرئت بـ Gemini ✓':R.b.indexed?'':'النص غير مكتمل — يحتاج فهرسة';
+  if(t&&t.trim()){$('#rText').innerHTML=fmtText(R.hl?snippetAll(t,R.hl):esc(t))}
   else{$('#rText').innerHTML=`<p class="rnote">${R.texts.size?'لا يوجد نص مقروء في هذه الصفحة.':'لم يُستخرج نص هذا الكتاب بعد. يستطيع مدير المكتبة الضغط على «فهرسة» ليُقرأ بقارئ الصور.'}</p>`}
   $('.rtext').scrollTop=0;
   if(R.native&&R.url){$('#rFrame').src=R.url+'#page='+n+'&toolbar=0&navpanes=0';return}
@@ -602,7 +616,7 @@ async function showPage(n){
 }
 function snippetAll(t,q){let out=esc(t);for(const w of norm(q).split(' ').filter(x=>x.length>1)){try{out=out.replace(new RegExp('('+w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','g'),'<mark>$1</mark>')}catch(_){}}return out}
 function setNative(on){R.native=on;$('#rFrame').hidden=!on;$('#rCanvas').hidden=on;$('#rPdf').classList.toggle('native',on);$('#rView').textContent=on?'عرض الصفحة':'عرض المتصفح';if(!on)$('#rFrame').removeAttribute('src')}
-function closeReader(){if(R.url){URL.revokeObjectURL(R.url);R.url=null}setNative(false);R.b=null;R.pdf=null;$('#reader').hidden=true;document.body.style.overflow='';const c=$('#rCanvas');c.width=c.height=0}
+function closeReader(){if(gemRun)gemRun.stop=true;R.lib=null;R.blob=null;if(R.url){URL.revokeObjectURL(R.url);R.url=null}setNative(false);R.b=null;R.pdf=null;$('#reader').hidden=true;document.body.style.overflow='';const c=$('#rCanvas');c.width=c.height=0}
 $('#rClose').onclick=closeReader;
 $('#rView').onclick=()=>{setNative(!R.native);showPage(R.page)};
 $('#rOcr').onclick=async()=>{if(!R.pdf||!isAdmin)return;const btn=$('#rOcr'),n=R.page,b=R.b;btn.disabled=true;
@@ -616,9 +630,83 @@ $('#rBig').onclick=()=>{R.fs=Math.min(40,R.fs+2);$('#rText').style.setProperty('
 $('#rCopy').onclick=async()=>{const t=R.texts.get(R.page)||'';if(!t){toast('لا يوجد نص في هذه الصفحة.');return}try{await navigator.clipboard.writeText(t);toast('نُسخ نص الصفحة.')}catch(_){const r=document.createRange();r.selectNodeContents($('#rText'));const s=getSelection();s.removeAllRanges();s.addRange(r);toast('النص محدّد، اضغط Ctrl+C للنسخ.')}};
 $('#rWord').onclick=()=>{if(!R.b||!R.texts.size){toast('لا يوجد نص لهذا الكتاب بعد.');return}
   const label=R.b.kind==='pdf'?'صفحة ':'مقطع ';
-  const body=[...R.texts.entries()].sort((a,b)=>a[0]-b[0]).map(([n,t])=>`<h3>${label}${n}</h3><p>${esc(t).replace(/\n/g,'<br>')}</p>`).join('');
-  const html=`<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word"><head><meta charset="utf-8"><title>${esc(R.b.title)}</title><style>body{direction:rtl;font-family:'Traditional Arabic','Amiri',serif;font-size:16pt;line-height:1.8}h1{font-size:24pt}h3{font-size:12pt;color:#666;border-bottom:1px solid #ccc}</style></head><body dir="rtl"><h1>${esc(R.b.title)}</h1>${body}</body></html>`;
+  // كل صفحة: عناوينها («# ») عناوين، وفقراتها فقرات، وحواشيها (بعد خط ـــ) بخط أصغر
+  const page=t=>{let fn=false;return t.split(/\n/).map(l=>l.trim()).filter(Boolean).map(l=>{if(/^ـ{4,}$/.test(l)){fn=true;return '<hr class="fnl">'}
+    if(/^#\s/.test(l))return `<h2>${esc(l.replace(/^#\s+/,''))}</h2>`;return `<p${fn?' class="fn"':''}>${esc(l)}</p>`}).join('')};
+  const body=[...R.texts.entries()].sort((a,b)=>a[0]-b[0]).map(([n,t])=>`<p class="pg">${label}${n}</p>${page(t)}`).join('');
+  const html=`<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word"><head><meta charset="utf-8"><title>${esc(R.b.title)}</title><style>
+@page{size:A4;margin:2.2cm 2cm}body{direction:rtl;font-family:'Traditional Arabic','Simplified Arabic','Amiri',serif;font-size:16pt;line-height:150%}
+p{margin:0 0 6pt;text-align:justify;direction:rtl}h1{font-size:24pt;text-align:center}h2{font-size:17pt;margin:12pt 0 6pt;color:#17324d}
+p.pg{font-size:10pt;color:#888;border-bottom:1px solid #ccc;margin-top:18pt;text-align:left}p.fn{font-size:12pt}hr.fnl{width:35%;margin:6pt auto 4pt 0;border:0;border-top:1px solid #999}
+</style></head><body dir="rtl" lang="ar"><h1>${esc(R.b.title)}</h1>${body}</body></html>`;
   saveBlob(new Blob(['\ufeff'+html],{type:'application/msword'}),(R.b.title||'كتاب').replace(/[\\/:*?"<>|]/g,' ')+'.doc')};
+// ===== ربط Gemini: إعدادات المدير، وزر «قراءة بـ Gemini» في القارئ =====
+let gem={configured:false,canRead:false};
+async function gemCall(body){
+  const {data,error}=await sb.functions.invoke('gemini',{body});
+  if(error){let m=error.message;try{const j=await error.context.json();m=j.message||j.reason||j.error||m}catch(_){}throw new Error(m)}
+  if(data&&data.error)throw new Error(data.message||data.reason||data.error);return data;
+}
+async function gemStatus(){
+  try{gem=await gemCall({action:'status'})}catch(_){gem={configured:false,canRead:false}}
+  $('#rGem').hidden=!(gem.canRead&&R.b&&R.b.kind==='pdf');$('#rGemAll').hidden=!(isAdmin&&gem.canRead&&R.b&&R.b.kind==='pdf');
+  if(!isAdmin)return;
+  $('#gStat').textContent=gem.configured?`مربوط ✓ (${gem.masked||''}) — النموذج: ${gem.model}`:'غير مربوط بعد.';
+  $('#gKey').placeholder=gem.configured?'اتركه فارغًا للإبقاء على المفتاح الحالي':'AIza…';
+  $('#gRemove').hidden=!gem.configured;$('#gReaders').checked=!!gem.readers;
+  const sel=$('#gModel');if(gem.model&&![...sel.options].some(o=>o.value===gem.model))sel.add(new Option(gem.model,gem.model));sel.value=gem.model||'gemini-2.5-flash';
+  if(gem.configured){try{const r=await gemCall({action:'models'});const cur=sel.value;sel.innerHTML='';
+    for(const m of r.models.sort((a,b)=>a.id.localeCompare(b.id)))sel.add(new Option(m.id+(m.name&&m.name!==m.id?' — '+m.name:''),m.id));
+    if(![...sel.options].some(o=>o.value===cur))sel.add(new Option(cur,cur));sel.value=cur}catch(_){}}
+}
+$('#gSave').onclick=async()=>{const btn=$('#gSave');btn.disabled=true;$('#gStat').textContent='جارٍ التحقق من المفتاح…';
+  try{await gemCall({action:'save',key:$('#gKey').value.trim(),model:$('#gModel').value,readers:$('#gReaders').checked});$('#gKey').value='';await gemStatus();toast('حُفظ ربط Gemini.')}
+  catch(e){$('#gStat').textContent='تعذّر الحفظ: '+e.message}finally{btn.disabled=false}};
+$('#gRemove').onclick=async()=>{try{await gemCall({action:'save',remove:true});await gemStatus();toast('حُذف مفتاح Gemini.')}catch(e){toast('تعذّر الحذف: '+e.message)}};
+
+const PDFLIB='https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
+function b64(u8){let s='';for(let i=0;i<u8.length;i+=0x8000)s+=String.fromCharCode.apply(null,u8.subarray(i,i+0x8000));return btoa(s)}
+// الصفحة نفسها ملفَّ PDF من صفحة واحدة (بخطوطها وصورها كما هي)، وإن تعذّر فصورة عالية الدقة
+async function pageForGemini(n){
+  try{await loadScript(PDFLIB);if(!R.lib)R.lib=await PDFLib.PDFDocument.load(await R.blob.arrayBuffer(),{ignoreEncryption:true,updateMetadata:false});
+    const out=await PDFLib.PDFDocument.create();const [p]=await out.copyPages(R.lib,[n-1]);out.addPage(p);const d=b64(await out.save());
+    if(d.length<17e6)return {data:d,mime:'application/pdf'}}catch(_){}
+  const pg=await R.pdf.getPage(n);const v1=pg.getViewport({scale:1});const vp=pg.getViewport({scale:Math.min(3,2200/v1.width)});
+  const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
+  await pg.render({canvasContext:x,viewport:vp}).promise;const d=c.toDataURL('image/jpeg',0.9).split(',')[1];c.width=c.height=0;return {data:d,mime:'image/jpeg'};
+}
+async function gemRead(b,n,onp=()=>{}){
+  onp('تجهيز الصفحة…');const pg=await pageForGemini(n);
+  let hint=R.texts.get(n)||'';if(!hint){try{hint=await textOf(R.pdf,n)}catch(_){}}
+  onp('Gemini يقرأ الصفحة…');
+  for(let k=0;;k++){try{const r=await gemCall({action:'read',data:pg.data,mime:pg.mime,hint,title:b.title});return r.text.replace(/\u0640+/g,'').trim()}
+    catch(e){if(k<3&&/429|quota|rate|exhausted|overloaded|503|UNAVAILABLE/i.test(e.message)){onp('الخدمة مشغولة، انتظار…');await new Promise(r=>setTimeout(r,20000*(k+1)));continue}throw e}}
+}
+async function gemPage(n,onp){
+  const b=R.b,t=await gemRead(b,n,onp);
+  if(isAdmin){await savePage(b.id,n,t,'gemini');R.srcs.set(n,'gemini')}
+  if(R.b===b){R.texts.set(n,t);if(R.page===n)showPage(n)}
+  return t;
+}
+$('#rGem').onclick=async()=>{if(!R.pdf||!gem.canRead)return;const btn=$('#rGem'),n=R.page;btn.disabled=true;
+  try{await gemPage(n,m=>btn.textContent=m);toast(isAdmin?`قُرئت الصفحة ${n} بـ Gemini وحُفظت.`:`قُرئت الصفحة ${n} بـ Gemini (لن تُحفظ؛ الحفظ للمدير).`)}
+  catch(e){toast('تعذّرت القراءة بـ Gemini: '+e.message)}finally{btn.disabled=false;btn.textContent='قراءة بـ Gemini'}};
+// قراءة الصفحات من الحالية إلى آخر الكتاب (تتخطى ما قُرئ بـ Gemini من قبل)، ويمكن إيقافها
+let gemRun=null;
+$('#rGemAll').onclick=async()=>{
+  if(gemRun){gemRun.stop=true;return}
+  if(!R.pdf||!isAdmin)return;const btn=$('#rGemAll'),b=R.b,run=gemRun={stop:false};let done=0,fail=0;
+  try{for(let n=R.page;n<=R.total&&!run.stop&&R.b===b;n++){
+      if(R.srcs.get(n)==='gemini')continue;
+      try{await gemPage(n,m=>btn.textContent=`إيقاف · ص ${n}: ${m}`);done++}catch(e){fail++;if(/key|API key|forbidden|not_configured|PERMISSION/i.test(e.message)){toast('توقفت القراءة: '+e.message);break}}
+      if(R.page===n-1||R.page===n)showPage(Math.min(n+1,R.total));
+      await new Promise(r=>setTimeout(r,4000));
+    }
+    toast(`قرأ Gemini ${done} صفحة${fail?`، وتعذّرت ${fail}`:''}.`);
+  }finally{gemRun=null;btn.textContent='Gemini لكل الصفحات'}
+};
+// عرض النص: العناوين («# ») بخط عريض، وخط الحواشي فاصل
+function fmtText(html){return html.split('\n').map(l=>/^#\s/.test(l)?`<b class="rh">${l.replace(/^#\s+/,'')}</b>`:/^\s*ـ{4,}\s*$/.test(l)?'<hr class="rfn">':l).join('\n')}
 let rfT=null;
 $('#rFind').oninput=e=>{clearTimeout(rfT);const q=e.target.value.trim();R.hl=q;if(R.b)showPage(R.page);if(norm(q).length<2){$('#rHits').hidden=true;return}
   rfT=setTimeout(async()=>{const b=R.b;const rows=await searchTexts(q,b.id);if(R.b!==b)return;const box=$('#rHits');box.hidden=false;
