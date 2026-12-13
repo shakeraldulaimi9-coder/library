@@ -667,8 +667,9 @@ p.pg{font-size:10pt;color:#888;border-bottom:1px solid #ccc;margin-top:18pt;text
 let gem={configured:false,canRead:false};
 async function gemCall(body){
   const {data,error}=await sb.functions.invoke('gemini',{body});
-  if(error){let m=error.message;try{const j=await error.context.json();m=j.message||j.reason||j.error||m}catch(_){}throw new Error(m)}
-  if(data&&data.error)throw new Error(data.message||data.reason||data.error);return data;
+  const fail=j=>{const e=new Error(j.message||j.reason||j.error||'خطأ');if(j.error==='quota'){e.quota=true;e.daily=!!j.daily;e.retryAfter=j.retryAfter||60}return e};
+  if(error){let j={message:error.message};try{j=await error.context.json()}catch(_){}throw fail(j)}
+  if(data&&data.error)throw fail(data);return data;
 }
 async function gemStatus(){
   try{gem=await gemCall({action:'status'})}catch(_){gem={configured:false,canRead:false}}
@@ -729,20 +730,20 @@ async function pageForGemini(n){
   const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
   await pg.render({canvasContext:x,viewport:vp}).promise;const d=c.toDataURL('image/jpeg',0.9).split(',')[1];c.width=c.height=0;return {data:d,mime:'image/jpeg'};
 }
-// القراءة التلقائية: الصفحة المفتوحة أولًا، ثم الصفحتان التاليتان في الخلفية (قراءتان معًا على الأكثر)
+// القراءة التلقائية: الصفحة المفتوحة أولًا، ثم الصفحتان التاليتان في الخلفية (قراءة واحدة في كل مرة، لحدود الحصة المجانية)
 const AUTO_KEY='rahiq_gem_auto';
 function gemAutoOn(){return !!(gem.canRead&&R.b&&R.b.kind==='pdf'&&$('#rAuto').checked)}
 function gemButtons(){const ok=!!(gem.canRead&&R.b&&R.b.kind==='pdf');$('#rGem').hidden=!ok;$('#rAutoL').hidden=!ok;$('#rGemAll').hidden=!(ok&&isAdmin);
   let v=null;try{v=localStorage.getItem(AUTO_KEY)}catch(_){}$('#rAuto').checked=v===null?true:v==='1'}
 $('#rAuto').onchange=e=>{try{localStorage.setItem(AUTO_KEY,e.target.checked?'1':'0')}catch(_){}if(e.target.checked&&R.b)gemQueue(R.page)};
 let gemActive=0;const gemWait=[];let gemErrShown=0;
-function gemSlot(){return new Promise(r=>{if(gemActive<2){gemActive++;r()}else gemWait.push(r)})}
+function gemSlot(){return new Promise(r=>{if(gemActive<1){gemActive++;r()}else gemWait.push(r)})}
 function gemFree(){const r=gemWait.shift();if(r)r();else gemActive--}
 function gemJob(n){
   if(!R.b||n<1||n>R.total||R.srcs.get(n)==='gemini'||R.failed.has(n))return null;
   if(R.jobs.has(n))return R.jobs.get(n);
   const b=R.b;const p=(async()=>{await gemSlot();try{if(R.b!==b)return;if(R.page===n)showPage(n);await gemPage(n,()=>{})}finally{gemFree()}})()
-    .catch(e=>{if(R.b===b)R.failed.add(n);if(R.b===b&&Date.now()-gemErrShown>15000){gemErrShown=Date.now();toast('تعذّرت القراءة بـ Gemini: '+e.message)}})
+    .catch(e=>{if(R.b===b)R.failed.add(n);if(e.daily){$('#rAuto').checked=false;toast('انتهت حصة Gemini اليومية؛ أُوقفت القراءة التلقائية حتى الغد.');gemErrShown=Date.now()}if(R.b===b&&Date.now()-gemErrShown>15000){gemErrShown=Date.now();toast('تعذّرت القراءة بـ Gemini: '+e.message)}})
     .finally(()=>{if(R.jobs.get(n)===p)R.jobs.delete(n);if(R.b===b&&R.page===n)showPage(n)});
   R.jobs.set(n,p);return p;
 }
@@ -756,7 +757,7 @@ async function gemRead(b,n,onp=()=>{}){
   let hint=R.srcs.get(n)==='gemini'?'':(R.texts.get(n)||'');if(!hint){try{hint=await textOf(R.pdf,n)}catch(_){}}if(hint&&!textQuality(hint).ok)hint='';
   onp('Gemini يقرأ الصفحة…');
   for(let k=0;;k++){try{const r=await gemCall({action:'read',data:pg.data,mime:pg.mime,hint,title:b.title});return honor(r.text.replace(/\u0640+/g,'')).replace(/\n{3,}/g,'\n\n').trim()}
-    catch(e){if(k<3&&/429|quota|rate|exhausted|overloaded|503|UNAVAILABLE/i.test(e.message)){onp('الخدمة مشغولة، انتظار…');await new Promise(r=>setTimeout(r,20000*(k+1)));continue}throw e}}
+    catch(e){if(e.daily)throw e;if(k<3&&(e.quota||/429|rate|exhausted|overloaded|demand|503|UNAVAILABLE/i.test(e.message))){onp(e.quota?`انتهت حصة الدقيقة، انتظار ${e.retryAfter} ثانية…`:'الخدمة مشغولة، انتظار…');await new Promise(r=>setTimeout(r,((e.retryAfter||20)+2)*1000*(e.quota?1:k+1)));continue}throw e}}
 }
 async function gemPage(n,onp){
   const b=R.b,t=await gemRead(b,n,onp);
@@ -801,7 +802,7 @@ async function checkScanned(f){
   $('#convMsg').textContent='فحص الملف…';$('#convBox').hidden=false;$('#fConvL').hidden=true;
   try{const r=await detectScanned(f);if($('#fF').files[0]!==f)return;convInfo={...r,file:f};
     if(!r.scanned){$('#convBox').hidden=true;return}
-    const mins=Math.max(1,Math.round(r.pages*25/60));
+    const mins=Math.max(1,Math.round(r.pages*60/60));
     if(gem.configured){$('#convMsg').textContent=`هذا كتاب مصوَّر (${r.pages} صفحة). سيقرأ Gemini كل صفحة ويحوّله إلى PDF نصي قبل إضافته، بالشكل نفسه تمامًا. الوقت المتوقع نحو ${mins} دقيقة، ويمكن إيقافه ومتابعته لاحقًا من حيث توقف.`;$('#fConvL').hidden=false;$('#fConv').checked=true}
     else $('#convMsg').textContent=`هذا كتاب مصوَّر (${r.pages} صفحة). اربط Gemini (في الأسفل) ليتحوّل إلى PDF نصي قبل إضافته، أو أضفه كما هو وتُقرأ صفحاته بقارئ الصور.`;
   }catch(_){$('#convBox').hidden=true}
@@ -824,10 +825,13 @@ async function convertScanned(file,title,onp){
     const one=async i=>{
       const {bytes}=await cutCall(w,{t:'page',n:i});const data=b64(bytes);
       for(let k=0;;k++){try{const r=await gemCall({action:'read',data,mime:'application/pdf',title});return honor(r.text.replace(/ـ+/g,'')).replace(/\n{3,}/g,'\n\n').trim()}
-        catch(e){if(convStop)throw e;if(k<4&&/429|quota|rate|exhausted|overloaded|503|UNAVAILABLE|Failed to fetch|network/i.test(e.message)){await new Promise(r=>setTimeout(r,15000*(k+1)));continue}throw e}}};
+        catch(e){if(convStop||e.daily)throw e;if(k<8&&(e.quota||/429|rate|exhausted|overloaded|demand|503|UNAVAILABLE|Failed to fetch|network/i.test(e.message))){const w=e.quota?(e.retryAfter+2):20*(k+1);onp(`${e.quota?'انتهت حصة Gemini للدقيقة':'الخدمة مشغولة'}، متابعة بعد ${w} ثانية… (${done} من ${n})`);await new Promise(r=>setTimeout(r,w*1000));continue}throw e}}};
     const lane=async()=>{while(!convStop){let i=next;while(i<=n&&texts[i-1]!==null)i++;next=i+1;if(i>n)return;
-      try{let t=await one(i);if(/^\[صفحة بلا نص\]$/.test(t))t='';texts[i-1]=t;await convPut(db,prefix+i,t);done++}catch(e){if(convStop)return;fail++;if(/key|forbidden|not_configured|PERMISSION|API_KEY/i.test(e.message)){convStop=true;throw e}}show()}};
-    await Promise.all([lane(),lane(),lane()]);
+      try{let t=await one(i);if(/^\[صفحة بلا نص\]$/.test(t))t='';texts[i-1]=t;await convPut(db,prefix+i,t);done++}catch(e){if(convStop)return;fail++;
+        if(e.daily){convStop=true;throw new Error(`انتهت حصة Gemini اليومية بعد ${done} من ${n} صفحة. ما قُرئ محفوظ؛ اضغط «رفع الكتاب وحفظه» غدًا بالملف نفسه ليكمل من حيث توقف.`)}
+        if(/key|forbidden|not_configured|PERMISSION|API_KEY/i.test(e.message)){convStop=true;throw e}}show()}};
+    // صفحة واحدة في كل مرة: الحصة المجانية لـ Gemini محدودة بعدد الطلبات في الدقيقة
+    await lane();
     if(convStop)throw new Error(`أُوقف التحويل عند ${done} من ${n} صفحة. اضغط «رفع الكتاب وحفظه» مرة أخرى بالملف نفسه ليكمل من حيث توقف.`);
     if(fail||texts.some(x=>x===null))throw new Error(`تعذّرت قراءة ${texts.filter(x=>x===null).length} صفحة. اضغط «رفع الكتاب وحفظه» مرة أخرى بالملف نفسه ليعيد قراءتها فقط.`);
     onp('كتابة طبقة النص في ملف PDF…');

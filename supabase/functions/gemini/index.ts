@@ -126,7 +126,7 @@ Deno.serve(async (req) => {
     });
     // نجرّب النموذج المختار، فإن رُفض (غير متاح لهذا المفتاح أو انتهت حصته) ننتقل إلى نماذج أخرى
     const tries = [model, ...FALLBACKS.filter((m) => m !== model)];
-    let last: any = null;
+    let last: any = null, q429: any = null;
     for (const m of tries) {
       const call = (fast: boolean) => fetch(`${API}/models/${encodeURIComponent(m)}:generateContent`, {
         method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": s.gemini_key }, body: mk(fast),
@@ -135,8 +135,13 @@ Deno.serve(async (req) => {
       let j = await r.json().catch(() => ({}));
       if (r.status === 400 && /think/i.test(j?.error?.message ?? "")) { r = await call(false); j = await r.json().catch(() => ({})); }
       if (!r.ok) {
-        last = { status: r.status, message: j?.error?.message ?? "", model: m };
-        console.error("gemini", m, r.status, String(last.message).slice(0, 300));
+        // مدة الانتظار التي يطلبها Google عند انتهاء الحصة (RetryInfo)
+        const ri = (j?.error?.details ?? []).find((d: any) => String(d["@type"] ?? "").includes("RetryInfo"));
+        const wait = ri?.retryDelay ? Math.ceil(parseFloat(String(ri.retryDelay))) : 0;
+        const qv = (j?.error?.details ?? []).flatMap((d: any) => d.violations ?? []).map((v: any) => v.quotaId ?? v.quotaMetric ?? "").filter(Boolean).join(",");
+        last = { status: r.status, message: j?.error?.message ?? "", model: m, wait: Math.max(last?.wait ?? 0, wait), quota: qv };
+        if (r.status === 429) q429 = { ...last, wait: Math.max(q429?.wait ?? 0, wait) };
+        console.error("gemini", m, r.status, qv, wait, String(last.message).slice(0, 200));
         if ([400, 401, 403].includes(r.status) && !/model|not found|not supported/i.test(last.message)) break;
         continue;
       }
@@ -144,6 +149,10 @@ Deno.serve(async (req) => {
       const text = (cand?.content?.parts ?? []).filter((p: any) => !p.thought).map((p: any) => p.text ?? "").join("").trim();
       if (!text) { last = { status: 502, message: cand?.finishReason ?? j.promptFeedback?.blockReason ?? "empty", model: m }; console.error("gemini empty", m, last.message); continue; }
       return json({ text, model: m, usage: j.usageMetadata ?? null });
+    }
+    if (q429) {
+      const daily = /PerDay|per_day|Daily/i.test(q429.quota ?? "");
+      return json({ error: "quota", daily, retryAfter: q429.wait || 60, message: daily ? "انتهت حصة Gemini اليومية لهذا المفتاح" : `انتهت حصة Gemini المؤقتة؛ إعادة المحاولة بعد ${q429.wait || 60} ثانية` }, 429);
     }
     return json({ error: "gemini_error", status: last?.status, message: `${last?.model}: ${last?.message}` }, 502);
   }
