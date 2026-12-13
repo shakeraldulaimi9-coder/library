@@ -586,7 +586,8 @@ function runHits(){clearTimeout(hitTimer);const q=st.q.trim();if(norm(q).length<
 const R={b:null,pdf:null,page:1,total:1,texts:new Map(),srcs:new Map(),hl:'',fs:22,busy:false};
 async function loadTexts(b){const m=new Map();R.srcs=new Map();for(let f=0;;f+=1000){const {data,error}=await sb.from('book_chunks').select('chunk_no,content,source').eq('book_id',b.id).order('chunk_no').range(f,f+999);if(error)break;(data||[]).forEach(r=>{m.set(r.chunk_no,r.content);R.srcs.set(r.chunk_no,r.source)});if(!data||data.length<1000)break}return m}
 async function openReader(b,page=1,hl=''){
-  Object.assign(R,{b,pdf:null,page,hl,texts:new Map(),srcs:new Map(),blob:null,lib:null,libP:null,pages:new Map(),jobs:new Map()});
+  if(R.lib&&R.lib.terminate)R.lib.terminate();
+  Object.assign(R,{b,pdf:null,page,hl,texts:new Map(),srcs:new Map(),blob:null,lib:null,libP:null,pages:new Map(),jobs:new Map(),failed:new Set()});
   $('#reader').hidden=false;document.body.style.overflow='hidden';
   $('#rTitle').textContent=b.title;$('#rText').textContent='جارٍ فتح الكتاب…';$('#rFind').value=hl||'';$('#rHits').hidden=true;
   const c=$('#rCanvas');c.width=c.height=0;
@@ -627,7 +628,7 @@ async function showPage(n){
 }
 function snippetAll(t,q){let out=esc(t);for(const w of norm(q).split(' ').filter(x=>x.length>1)){try{out=out.replace(new RegExp('('+w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','g'),'<mark>$1</mark>')}catch(_){}}return out}
 function setNative(on){R.native=on;$('#rFrame').hidden=!on;$('#rCanvas').hidden=on;$('#rPdf').classList.toggle('native',on);$('#rView').textContent=on?'عرض الصفحة':'عرض المتصفح';if(!on)$('#rFrame').removeAttribute('src')}
-function closeReader(){if(gemRun)gemRun.stop=true;for(const v of (R.pages||new Map()).values())if(v.url)URL.revokeObjectURL(v.url);R.pages=new Map();R.jobs=new Map();R.lib=null;R.libP=null;R.blob=null;if(R.url){URL.revokeObjectURL(R.url);R.url=null}setNative(false);R.b=null;R.pdf=null;$('#reader').hidden=true;document.body.style.overflow='';const c=$('#rCanvas');c.width=c.height=0}
+function closeReader(){if(gemRun)gemRun.stop=true;for(const v of (R.pages||new Map()).values())if(v.url)URL.revokeObjectURL(v.url);R.pages=new Map();R.jobs=new Map();if(R.lib&&R.lib.terminate)R.lib.terminate();R.lib=null;R.libP=null;R.blob=null;R.failed=new Set();if(R.url){URL.revokeObjectURL(R.url);R.url=null}setNative(false);R.b=null;R.pdf=null;$('#reader').hidden=true;document.body.style.overflow='';const c=$('#rCanvas');c.width=c.height=0}
 $('#rClose').onclick=closeReader;
 $('#rView').onclick=()=>{setNative(!R.native);showPage(R.page)};
 $('#rOcr').onclick=async()=>{if(!R.pdf||!isAdmin)return;const btn=$('#rOcr'),n=R.page,b=R.b;btn.disabled=true;
@@ -677,12 +678,20 @@ $('#gRemove').onclick=async()=>{try{await gemCall({action:'save',remove:true});a
 
 const PDFLIB='https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
 function b64(u8){let s='';for(let i=0;i<u8.length;i+=0x8000)s+=String.fromCharCode.apply(null,u8.subarray(i,i+0x8000));return btoa(s)}
-// تجهيز الكتاب لقصّ الصفحات: كل صفحة ملف PDF مستقل (بخطوطها وصورها كما هي) للعارض ولـ Gemini
-function prepPages(b){if(!R.libP)R.libP=(async()=>{await loadScript(PDFLIB);const lib=await PDFLib.PDFDocument.load(await R.blob.arrayBuffer(),{ignoreEncryption:true,updateMetadata:false});if(R.b===b){R.lib=lib;if(R.native)showPage(R.page)}return lib})().catch(()=>null);return R.libP}
+// تجهيز الكتاب لقصّ الصفحات في عامل خلفي (حتى لا تتجمّد الشاشة مع الكتب الكبيرة):
+// كل صفحة ملف PDF مستقل بخطوطها وصورها كما هي، للعارض ولـ Gemini
+const CUT_SRC=`importScripts('${PDFLIB}');let doc=null;
+onmessage=async e=>{const m=e.data;try{if(m.t==='load'){doc=await PDFLib.PDFDocument.load(m.buf,{ignoreEncryption:true,updateMetadata:false});postMessage({id:m.id,ok:1})}
+ else{const out=await PDFLib.PDFDocument.create();const [p]=await out.copyPages(doc,[m.n-1]);out.addPage(p);const b=await out.save();postMessage({id:m.id,bytes:b},[b.buffer])}}catch(err){postMessage({id:m.id,err:String(err&&err.message||err)})}}`;
+let cutId=0;
+function cutCall(w,msg,tr){return new Promise((ok,no)=>{const id=++cutId;const h=e=>{if(e.data.id!==id)return;w.removeEventListener('message',h);e.data.err?no(new Error(e.data.err)):ok(e.data)};w.addEventListener('message',h);w.postMessage({...msg,id},tr||[])})}
+function prepPages(b){if(!R.libP)R.libP=(async()=>{
+    const w=new Worker(URL.createObjectURL(new Blob([CUT_SRC],{type:'text/javascript'})));const buf=await R.blob.arrayBuffer();
+    await cutCall(w,{t:'load',buf},[buf]);if(R.b!==b){w.terminate();return null}R.lib=w;if(R.native)showPage(R.page);return w})().catch(()=>null);return R.libP}
 async function pageBytes(n){
   let e=R.pages.get(n);if(e&&e.bytes)return e.bytes;
-  const lib=R.lib||await prepPages(R.b);if(!lib)return null;
-  const out=await PDFLib.PDFDocument.create();const [p]=await out.copyPages(lib,[n-1]);out.addPage(p);const bytes=await out.save();
+  const w=R.lib||await prepPages(R.b);if(!w)return null;
+  const {bytes}=await cutCall(w,{t:'page',n});
   e=R.pages.get(n)||{};e.bytes=bytes;R.pages.set(n,e);
   if(R.pages.size>40){for(const [k,v] of R.pages){if(Math.abs(k-R.page)>15){if(v.url)URL.revokeObjectURL(v.url);R.pages.delete(k)}if(R.pages.size<=30)break}}
   return bytes;
@@ -704,10 +713,10 @@ let gemActive=0;const gemWait=[];let gemErrShown=0;
 function gemSlot(){return new Promise(r=>{if(gemActive<2){gemActive++;r()}else gemWait.push(r)})}
 function gemFree(){const r=gemWait.shift();if(r)r();else gemActive--}
 function gemJob(n){
-  if(!R.b||n<1||n>R.total||R.srcs.get(n)==='gemini')return null;
+  if(!R.b||n<1||n>R.total||R.srcs.get(n)==='gemini'||R.failed.has(n))return null;
   if(R.jobs.has(n))return R.jobs.get(n);
   const b=R.b;const p=(async()=>{await gemSlot();try{if(R.b!==b)return;if(R.page===n)showPage(n);await gemPage(n,()=>{})}finally{gemFree()}})()
-    .catch(e=>{if(R.b===b&&Date.now()-gemErrShown>15000){gemErrShown=Date.now();toast('تعذّرت القراءة بـ Gemini: '+e.message)}})
+    .catch(e=>{if(R.b===b)R.failed.add(n);if(R.b===b&&Date.now()-gemErrShown>15000){gemErrShown=Date.now();toast('تعذّرت القراءة بـ Gemini: '+e.message)}})
     .finally(()=>{if(R.jobs.get(n)===p)R.jobs.delete(n);if(R.b===b&&R.page===n)showPage(n)});
   R.jobs.set(n,p);return p;
 }
@@ -729,7 +738,7 @@ async function gemPage(n,onp){
   if(R.b===b){R.texts.set(n,t);if(R.page===n)showPage(n)}
   return t;
 }
-$('#rGem').onclick=async()=>{if(!R.pdf||!gem.canRead)return;const btn=$('#rGem'),n=R.page;btn.disabled=true;
+$('#rGem').onclick=async()=>{if(!R.pdf||!gem.canRead)return;const btn=$('#rGem'),n=R.page;btn.disabled=true;R.failed.delete(n);
   try{await gemPage(n,m=>btn.textContent=m);toast(isAdmin?`قُرئت الصفحة ${n} بـ Gemini وحُفظت.`:`قُرئت الصفحة ${n} بـ Gemini (لن تُحفظ؛ الحفظ للمدير).`)}
   catch(e){toast('تعذّرت القراءة بـ Gemini: '+e.message)}finally{btn.disabled=false;btn.textContent='قراءة بـ Gemini'}};
 // قراءة الصفحات من الحالية إلى آخر الكتاب (تتخطى ما قُرئ بـ Gemini من قبل)، ويمكن إيقافها
