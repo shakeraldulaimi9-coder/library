@@ -593,7 +593,7 @@ async function openReader(b,page=1,hl=''){
   const c=$('#rCanvas');c.width=c.height=0;
   const isPdf=b.kind==='pdf';$('#rPdf').hidden=!isPdf;$('#rOcr').hidden=!(isAdmin&&isPdf);$('#rView').hidden=!isPdf;setNative(isPdf&&!!navigator.pdfViewerEnabled);$('.rpanes').style.gridTemplateColumns=isPdf?'':'1fr';
   try{
-    const [texts,pdf]=await Promise.all([loadTexts(b),isPdf?getBlob(b,t=>$('#rText').textContent=t+'…').then(bl=>{R.blob=bl;R.url=URL.createObjectURL(new Blob([bl],{type:'application/pdf'}));return openPdf(bl)}):null]);
+    const [texts,pdf]=await Promise.all([loadTexts(b),isPdf?getBlob(b,t=>$('#rText').textContent=t+'…').then(bl=>{R.blob=bl;R.url=URL.createObjectURL(new Blob([bl],{type:'application/pdf'}));if(isPdf)prepPages(b);return openPdf(bl)}):null]);
     if(R.b!==b)return;
     R.texts=texts;R.pdf=pdf;gemButtons();if(isPdf)prepPages(b);R.total=pdf?pdf.numPages:Math.max(1,...texts.keys());
     $('#rTotal').textContent='/ '+R.total;$('#rPage').max=R.total;
@@ -614,8 +614,11 @@ async function showPage(n){
   if(gemAutoOn())gemQueue(n);
   if(R.native&&R.url){
     // صفحة واحدة بالضبط في العارض، فتنقلب مع «التالية» ولا تنزلق إلى صفحة أخرى
-    const u=R.lib?await pageUrl(n):null;if(R.page!==n)return;
-    $('#rFrame').src=(u||R.url)+(u?'#toolbar=0&navpanes=0&view=FitH':'#page='+n+'&toolbar=0&navpanes=0');return}
+    let u=null;try{u=R.lib?await pageUrl(n):null}catch(_){}if(R.page!==n)return;
+    const f=$('#rFrame');
+    if(u){f.src=u+'#toolbar=0&navpanes=0&view=FitH';return}
+    // قبل تجهيز الصفحات: عارض المتصفح لا ينتقل بتغيير رقم الصفحة وحده، فنعيد تحميله على الصفحة المطلوبة
+    f.src='about:blank';setTimeout(()=>{if(R.page===n&&!R.lib)f.src=R.url+'#page='+n+'&toolbar=0&navpanes=0'},50);return}
   if(R.pdf){
     const pg=await R.pdf.getPage(n);if(R.page!==n)return;
     const box=$('#rPdf');const w=Math.max(200,box.clientWidth-28);const v1=pg.getViewport({scale:1});
