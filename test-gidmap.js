@@ -16,6 +16,9 @@ function gidMap(buf){
       for(let c=st;c<=end&&c!==0xFFFF;c++){let g;if(!ro)g=(c+dl)&0xFFFF;else{g=v.getUint16(r0+2*k+ro+2*(c-st));if(g)g=(g+dl)&0xFFFF}add(c,g)}}}
   else{const ng=v.getUint32(o+12);for(let k=0;k<ng;k++){const r=o+16+12*k,st=v.getUint32(r),end=v.getUint32(r+4),g0=v.getUint32(r+8);for(let c=st;c<=end;c++)add(c,g0+c-st)}}
   const m={};for(const g in g2c)m[g]=String.fromCodePoint(g2c[g]).normalize('NFKC');
+  // عرض كل شكل (بوحدات 1/1000 من حجم الخط) للتحقق من أن الشكل في الملف هو نفسه في خط الجهاز
+  const wd={};try{const upm=v.getUint16(tables['head']+18),nh=v.getUint16(tables['hhea']+34),hm=tables['hmtx'],ng=v.getUint16(tables['maxp']+4);
+    for(let g=0;g<ng;g++){const a=v.getUint16(hm+4*Math.min(g,nh-1));wd[g]=Math.round(a*1000/upm)}}catch(_){}
   const G=tables['GSUB'];
   if(G!==undefined){try{
     const cov=p=>{const f=v.getUint16(p),out=[];if(f===1){const n=v.getUint16(p+2);for(let i=0;i<n;i++)out.push(v.getUint16(p+4+2*i))}else if(f===2){const n=v.getUint16(p+2);for(let i=0;i<n;i++){const r=p+4+6*i,s=v.getUint16(r),e=v.getUint16(r+2);for(let g=s;g<=e;g++)out.push(g)}}return out};
@@ -34,5 +37,5 @@ function gidMap(buf){
             if(s!==undefined)changed=set(out,s)||changed}}}}
       if(!changed)break}
   }catch(_){}}
-  return m;
+  const out={c:m,w:{}};for(const g in m)if(wd[g]!==undefined)out.w[g]=wd[g];return out;
 }
