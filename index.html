@@ -227,7 +227,16 @@ function loadScript(src){return loaded[src]||(loaded[src]=new Promise((ok,no)=>{
 function splitText(t,max=1800){const out=[];let cur='';for(const p of t.split(/\n+/).map(x=>x.trim()).filter(Boolean)){if(cur&&(cur.length+p.length)>max){out.push(cur);cur=''}cur+=(cur?'\n':'')+p;while(cur.length>max*1.5){out.push(cur.slice(0,max));cur=cur.slice(max)}}if(cur)out.push(cur);return out}
 const TESS='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
 let pdfLib=null;
-async function pdfjs(){if(!pdfLib){pdfLib=await import(PDFJS+'build/pdf.min.mjs');pdfLib.GlobalWorkerOptions.workerSrc=PDFJS+'build/pdf.worker.min.mjs'}return pdfLib}
+// إصلاح انقلاب الحروف المركّبة العربية (لا، لم، لى، في، لله…) عند استخراج النص:
+// pdf.js يقلب السطر العربي كله، فينقلب الحرفان داخل الحرف المركّب. نقلبهما مسبقًا ليرجعا صحيحين.
+const FIX_OLD='textChunk.str.push(glyphUnicode);';
+const FIX_NEW='textChunk.str.push(glyphUnicode.length>1&&/[\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF]/.test(glyphUnicode)?[...glyphUnicode].reverse().join(""):glyphUnicode);';
+async function fixedWorker(){
+  try{const r=await fetch(PDFJS+'build/pdf.worker.mjs');if(!r.ok)throw 0;const s=await r.text();if(!s.includes(FIX_OLD))throw 0;
+    return URL.createObjectURL(new Blob([s.replace(FIX_OLD,FIX_NEW)],{type:'text/javascript'}))}
+  catch(_){return PDFJS+'build/pdf.worker.min.mjs'}
+}
+async function pdfjs(){if(!pdfLib){const [L,w]=await Promise.all([import(PDFJS+'build/pdf.min.mjs'),fixedWorker()]);L.GlobalWorkerOptions.workerSrc=w;pdfLib=L}return pdfLib}
 async function openPdf(blob){const L=await pdfjs();return L.getDocument({data:await blob.arrayBuffer(),cMapUrl:PDFJS+'cmaps/',cMapPacked:true,standardFontDataUrl:PDFJS+'standard_fonts/',useSystemFonts:true}).promise}
 let ocrW=null;
 async function ocrWorker(onp){if(!ocrW){onp('تحميل قارئ الصور (أول مرة فقط، قد يأخذ دقيقة)…');await loadScript(TESS);ocrW=await Tesseract.createWorker('ara+eng',1);await ocrW.setParameters({tessedit_pageseg_mode:'3',preserve_interword_spaces:'1'})}return ocrW}
