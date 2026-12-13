@@ -174,7 +174,11 @@ textarea{min-height:80px;resize:vertical}
 .rpdf{overflow:auto;background:light-dark(#e9ecef,#0a1119);display:flex;justify-content:center;align-items:flex-start;padding:14px;border-inline-end:1px solid var(--line)}
 .rpdf.native{padding:0}.rpdf iframe{width:100%;height:100%;border:0;background:#fff}
 .rpdf canvas{max-width:100%;height:auto;background:#fff;box-shadow:0 4px 18px rgba(0,0,0,.25)}
-.rtext{overflow:auto;padding:22px clamp(16px,3vw,40px);background:var(--card)}
+.rtext{overflow:auto;padding:16px clamp(10px,2vw,28px);background:light-dark(#e3e6ea,#0f1720)}
+.rtext .rhead{max-width:820px;margin:0 auto 10px}
+#rText{max-width:820px;margin:0 auto;background:#fff;color:#111;padding:clamp(22px,5%,64px) clamp(20px,7%,76px);min-height:70vh;box-shadow:0 2px 10px rgba(0,0,0,.18);border:1px solid #d5d8dc;font-family:'Traditional Arabic','Simplified Arabic',Amiri,serif !important;text-align:justify}
+#rText.wait{opacity:.45}#rText .rnote{color:#666}
+.rauto{display:inline-flex;align-items:center;gap:6px;font-size:14px;white-space:nowrap}
 .rhead{display:flex;justify-content:space-between;align-items:center;gap:10px;color:var(--mute);font-size:14px;margin-bottom:12px;border-bottom:1px solid var(--line);padding-bottom:8px}
 #rText{font-family:Amiri,serif;font-size:var(--fs,22px);line-height:1.9;white-space:pre-wrap;user-select:text;overflow-wrap:anywhere}
 #rText mark{background:light-dark(#f3e3a6,#5a4a14);color:inherit}
@@ -194,6 +198,7 @@ textarea{min-height:80px;resize:vertical}
     <button class="btn" id="rCopy" type="button">نسخ الصفحة</button>
     <button class="btn" id="rWord" type="button">تنزيل النص Word</button>
     <button class="btn" id="rView" type="button" title="يعرض الكتاب بعارض المتصفح نفسه بدقة كاملة">عرض المتصفح</button>
+    <label class="rauto" id="rAutoL" hidden title="كلما فتحت صفحة يقرؤها Gemini ويضعها في ورقة الوورد، ويجهّز الصفحتين التاليتين"><input type="checkbox" id="rAuto"> قراءة تلقائية بـ Gemini</label>
     <button class="btn gold" id="rGem" type="button" hidden title="يقرأ Gemini صورة الصفحة ويضبط نصها">قراءة بـ Gemini</button>
     <button class="btn" id="rGemAll" type="button" hidden title="يقرأ بـ Gemini من هذه الصفحة إلى آخر الكتاب، ويتخطى ما قُرئ من قبل">Gemini لكل الصفحات</button>
     <button class="btn" id="rOcr" type="button" hidden>إعادة قراءة الصفحة</button>
@@ -581,7 +586,7 @@ function runHits(){clearTimeout(hitTimer);const q=st.q.trim();if(norm(q).length<
 const R={b:null,pdf:null,page:1,total:1,texts:new Map(),srcs:new Map(),hl:'',fs:22,busy:false};
 async function loadTexts(b){const m=new Map();R.srcs=new Map();for(let f=0;;f+=1000){const {data,error}=await sb.from('book_chunks').select('chunk_no,content,source').eq('book_id',b.id).order('chunk_no').range(f,f+999);if(error)break;(data||[]).forEach(r=>{m.set(r.chunk_no,r.content);R.srcs.set(r.chunk_no,r.source)});if(!data||data.length<1000)break}return m}
 async function openReader(b,page=1,hl=''){
-  Object.assign(R,{b,pdf:null,page,hl,texts:new Map(),srcs:new Map(),blob:null,lib:null});
+  Object.assign(R,{b,pdf:null,page,hl,texts:new Map(),srcs:new Map(),blob:null,lib:null,libP:null,pages:new Map(),jobs:new Map()});
   $('#reader').hidden=false;document.body.style.overflow='hidden';
   $('#rTitle').textContent=b.title;$('#rText').textContent='جارٍ فتح الكتاب…';$('#rFind').value=hl||'';$('#rHits').hidden=true;
   const c=$('#rCanvas');c.width=c.height=0;
@@ -589,7 +594,7 @@ async function openReader(b,page=1,hl=''){
   try{
     const [texts,pdf]=await Promise.all([loadTexts(b),isPdf?getBlob(b,t=>$('#rText').textContent=t+'…').then(bl=>{R.blob=bl;R.url=URL.createObjectURL(new Blob([bl],{type:'application/pdf'}));return openPdf(bl)}):null]);
     if(R.b!==b)return;
-    R.texts=texts;R.pdf=pdf;$('#rGem').hidden=!(gem.canRead&&isPdf);$('#rGemAll').hidden=!(isAdmin&&gem.canRead&&isPdf);R.total=pdf?pdf.numPages:Math.max(1,...texts.keys());
+    R.texts=texts;R.pdf=pdf;gemButtons();if(isPdf)prepPages(b);R.total=pdf?pdf.numPages:Math.max(1,...texts.keys());
     $('#rTotal').textContent='/ '+R.total;$('#rPage').max=R.total;
     await showPage(Math.min(Math.max(1,page),R.total));
   }catch(_){ $('#rText').textContent='تعذّر فتح الكتاب. تحقّق من الاتصال وحاول مرة أخرى.'}
@@ -599,11 +604,17 @@ async function showPage(n){
   $('#rPrev').disabled=n<=1;$('#rNext').disabled=n>=R.total;
   const t=R.texts.get(n);
   $('#rPg').textContent=(R.b.kind==='pdf'?'صفحة ':'مقطع ')+n+' من '+R.total;
-  $('#rSrc').textContent=R.srcs.get(n)==='gemini'?'قُرئت بـ Gemini ✓':R.b.indexed?'':'النص غير مكتمل — يحتاج فهرسة';
+  const job=R.jobs.get(n);
+  $('#rSrc').textContent=R.srcs.get(n)==='gemini'?'قُرئت بـ Gemini ✓':job?'Gemini يقرأ هذه الصفحة…':R.b.indexed?'':'النص غير مكتمل — يحتاج فهرسة';
+  $('#rText').classList.toggle('wait',!!job&&R.srcs.get(n)!=='gemini');
   if(t&&t.trim()){$('#rText').innerHTML=fmtText(R.hl?snippetAll(t,R.hl):esc(t))}
   else{$('#rText').innerHTML=`<p class="rnote">${R.texts.size?'لا يوجد نص مقروء في هذه الصفحة.':'لم يُستخرج نص هذا الكتاب بعد. يستطيع مدير المكتبة الضغط على «فهرسة» ليُقرأ بقارئ الصور.'}</p>`}
   $('.rtext').scrollTop=0;
-  if(R.native&&R.url){$('#rFrame').src=R.url+'#page='+n+'&toolbar=0&navpanes=0';return}
+  if(gemAutoOn())gemQueue(n);
+  if(R.native&&R.url){
+    // صفحة واحدة بالضبط في العارض، فتنقلب مع «التالية» ولا تنزلق إلى صفحة أخرى
+    const u=R.lib?await pageUrl(n):null;if(R.page!==n)return;
+    $('#rFrame').src=(u||R.url)+(u?'#toolbar=0&navpanes=0&view=FitH':'#page='+n+'&toolbar=0&navpanes=0');return}
   if(R.pdf){
     const pg=await R.pdf.getPage(n);if(R.page!==n)return;
     const box=$('#rPdf');const w=Math.max(200,box.clientWidth-28);const v1=pg.getViewport({scale:1});
@@ -616,7 +627,7 @@ async function showPage(n){
 }
 function snippetAll(t,q){let out=esc(t);for(const w of norm(q).split(' ').filter(x=>x.length>1)){try{out=out.replace(new RegExp('('+w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','g'),'<mark>$1</mark>')}catch(_){}}return out}
 function setNative(on){R.native=on;$('#rFrame').hidden=!on;$('#rCanvas').hidden=on;$('#rPdf').classList.toggle('native',on);$('#rView').textContent=on?'عرض الصفحة':'عرض المتصفح';if(!on)$('#rFrame').removeAttribute('src')}
-function closeReader(){if(gemRun)gemRun.stop=true;R.lib=null;R.blob=null;if(R.url){URL.revokeObjectURL(R.url);R.url=null}setNative(false);R.b=null;R.pdf=null;$('#reader').hidden=true;document.body.style.overflow='';const c=$('#rCanvas');c.width=c.height=0}
+function closeReader(){if(gemRun)gemRun.stop=true;for(const v of (R.pages||new Map()).values())if(v.url)URL.revokeObjectURL(v.url);R.pages=new Map();R.jobs=new Map();R.lib=null;R.libP=null;R.blob=null;if(R.url){URL.revokeObjectURL(R.url);R.url=null}setNative(false);R.b=null;R.pdf=null;$('#reader').hidden=true;document.body.style.overflow='';const c=$('#rCanvas');c.width=c.height=0}
 $('#rClose').onclick=closeReader;
 $('#rView').onclick=()=>{setNative(!R.native);showPage(R.page)};
 $('#rOcr').onclick=async()=>{if(!R.pdf||!isAdmin)return;const btn=$('#rOcr'),n=R.page,b=R.b;btn.disabled=true;
@@ -649,7 +660,7 @@ async function gemCall(body){
 }
 async function gemStatus(){
   try{gem=await gemCall({action:'status'})}catch(_){gem={configured:false,canRead:false}}
-  $('#rGem').hidden=!(gem.canRead&&R.b&&R.b.kind==='pdf');$('#rGemAll').hidden=!(isAdmin&&gem.canRead&&R.b&&R.b.kind==='pdf');
+  gemButtons();
   if(!isAdmin)return;
   $('#gStat').textContent=gem.configured?`مربوط ✓ (${gem.masked||''}) — النموذج: ${gem.model}`:'غير مربوط بعد.';
   $('#gKey').placeholder=gem.configured?'اتركه فارغًا للإبقاء على المفتاح الحالي':'AIza…';
@@ -666,25 +677,52 @@ $('#gRemove').onclick=async()=>{try{await gemCall({action:'save',remove:true});a
 
 const PDFLIB='https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js';
 function b64(u8){let s='';for(let i=0;i<u8.length;i+=0x8000)s+=String.fromCharCode.apply(null,u8.subarray(i,i+0x8000));return btoa(s)}
-// الصفحة نفسها ملفَّ PDF من صفحة واحدة (بخطوطها وصورها كما هي)، وإن تعذّر فصورة عالية الدقة
+// تجهيز الكتاب لقصّ الصفحات: كل صفحة ملف PDF مستقل (بخطوطها وصورها كما هي) للعارض ولـ Gemini
+function prepPages(b){if(!R.libP)R.libP=(async()=>{await loadScript(PDFLIB);const lib=await PDFLib.PDFDocument.load(await R.blob.arrayBuffer(),{ignoreEncryption:true,updateMetadata:false});if(R.b===b){R.lib=lib;if(R.native)showPage(R.page)}return lib})().catch(()=>null);return R.libP}
+async function pageBytes(n){
+  let e=R.pages.get(n);if(e&&e.bytes)return e.bytes;
+  const lib=R.lib||await prepPages(R.b);if(!lib)return null;
+  const out=await PDFLib.PDFDocument.create();const [p]=await out.copyPages(lib,[n-1]);out.addPage(p);const bytes=await out.save();
+  e=R.pages.get(n)||{};e.bytes=bytes;R.pages.set(n,e);
+  if(R.pages.size>40){for(const [k,v] of R.pages){if(Math.abs(k-R.page)>15){if(v.url)URL.revokeObjectURL(v.url);R.pages.delete(k)}if(R.pages.size<=30)break}}
+  return bytes;
+}
+async function pageUrl(n){const bytes=await pageBytes(n);if(!bytes)return null;const e=R.pages.get(n);if(!e.url)e.url=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));return e.url}
 async function pageForGemini(n){
-  try{await loadScript(PDFLIB);if(!R.lib)R.lib=await PDFLib.PDFDocument.load(await R.blob.arrayBuffer(),{ignoreEncryption:true,updateMetadata:false});
-    const out=await PDFLib.PDFDocument.create();const [p]=await out.copyPages(R.lib,[n-1]);out.addPage(p);const d=b64(await out.save());
-    if(d.length<17e6)return {data:d,mime:'application/pdf'}}catch(_){}
+  try{const bytes=await pageBytes(n);if(bytes){const d=b64(bytes);if(d.length<17e6)return {data:d,mime:'application/pdf'}}}catch(_){}
   const pg=await R.pdf.getPage(n);const v1=pg.getViewport({scale:1});const vp=pg.getViewport({scale:Math.min(3,2200/v1.width)});
   const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
   await pg.render({canvasContext:x,viewport:vp}).promise;const d=c.toDataURL('image/jpeg',0.9).split(',')[1];c.width=c.height=0;return {data:d,mime:'image/jpeg'};
 }
+// القراءة التلقائية: الصفحة المفتوحة أولًا، ثم الصفحتان التاليتان في الخلفية (قراءتان معًا على الأكثر)
+const AUTO_KEY='rahiq_gem_auto';
+function gemAutoOn(){return !!(gem.canRead&&R.b&&R.b.kind==='pdf'&&$('#rAuto').checked)}
+function gemButtons(){const ok=!!(gem.canRead&&R.b&&R.b.kind==='pdf');$('#rGem').hidden=!ok;$('#rAutoL').hidden=!ok;$('#rGemAll').hidden=!(ok&&isAdmin);
+  let v=null;try{v=localStorage.getItem(AUTO_KEY)}catch(_){}$('#rAuto').checked=v===null?true:v==='1'}
+$('#rAuto').onchange=e=>{try{localStorage.setItem(AUTO_KEY,e.target.checked?'1':'0')}catch(_){}if(e.target.checked&&R.b)gemQueue(R.page)};
+let gemActive=0;const gemWait=[];let gemErrShown=0;
+function gemSlot(){return new Promise(r=>{if(gemActive<2){gemActive++;r()}else gemWait.push(r)})}
+function gemFree(){const r=gemWait.shift();if(r)r();else gemActive--}
+function gemJob(n){
+  if(!R.b||n<1||n>R.total||R.srcs.get(n)==='gemini')return null;
+  if(R.jobs.has(n))return R.jobs.get(n);
+  const b=R.b;const p=(async()=>{await gemSlot();try{if(R.b!==b)return;if(R.page===n)showPage(n);await gemPage(n,()=>{})}finally{gemFree()}})()
+    .catch(e=>{if(R.b===b&&Date.now()-gemErrShown>15000){gemErrShown=Date.now();toast('تعذّرت القراءة بـ Gemini: '+e.message)}})
+    .finally(()=>{if(R.jobs.get(n)===p)R.jobs.delete(n);if(R.b===b&&R.page===n)showPage(n)});
+  R.jobs.set(n,p);return p;
+}
+function gemQueue(n){gemJob(n);setTimeout(()=>{if(R.page===n&&gemAutoOn()){gemJob(n+1);gemJob(n+2)}},1500)}
 async function gemRead(b,n,onp=()=>{}){
   onp('تجهيز الصفحة…');const pg=await pageForGemini(n);
-  let hint=R.texts.get(n)||'';if(!hint){try{hint=await textOf(R.pdf,n)}catch(_){}}
+  // النص الآلي يُرسل مساعدةً فقط إن كان سليمًا، فالمخربط يشوّش القراءة
+  let hint=R.srcs.get(n)==='gemini'?'':(R.texts.get(n)||'');if(!hint){try{hint=await textOf(R.pdf,n)}catch(_){}}if(hint&&!textQuality(hint).ok)hint='';
   onp('Gemini يقرأ الصفحة…');
   for(let k=0;;k++){try{const r=await gemCall({action:'read',data:pg.data,mime:pg.mime,hint,title:b.title});return r.text.replace(/\u0640+/g,'').trim()}
     catch(e){if(k<3&&/429|quota|rate|exhausted|overloaded|503|UNAVAILABLE/i.test(e.message)){onp('الخدمة مشغولة، انتظار…');await new Promise(r=>setTimeout(r,20000*(k+1)));continue}throw e}}
 }
 async function gemPage(n,onp){
   const b=R.b,t=await gemRead(b,n,onp);
-  if(isAdmin){await savePage(b.id,n,t,'gemini');R.srcs.set(n,'gemini')}
+  if(isAdmin)await savePage(b.id,n,t,'gemini');if(R.b===b)R.srcs.set(n,'gemini');
   if(R.b===b){R.texts.set(n,t);if(R.page===n)showPage(n)}
   return t;
 }

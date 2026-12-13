@@ -4,7 +4,8 @@ import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 
 const ORIGINS = ["https://shakeraldulaimi9-coder.github.io"];
 const API = "https://generativelanguage.googleapis.com/v1beta";
-const DEFAULT_MODEL = "gemini-2.5-flash";
+const DEFAULT_MODEL = "gemini-flash-latest";
+const FALLBACKS = ["gemini-flash-latest", "gemini-3.8-flash", "gemini-3.5-flash", "gemini-pro-latest", "gemini-flash-lite-latest"];
 const MAX_B64 = 18 * 1024 * 1024; // حد Gemini للملفات المضمّنة نحو 20 ميغابايت
 
 const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
@@ -44,7 +45,7 @@ const PROMPT = `أنت خبير في قراءة الكتب العربية الم
 
 القواعد:
 1. اعتمد على مظهر الصفحة نفسها. طبقة النص المخفية داخل ملف PDF قد تكون تالفة (حروف مبدّلة، مسافات مكان حروف)، فلا تعتمد عليها.
-2. انقل الكلمات كما هي دون تصحيح لغوي أو إعادة صياغة، ولا تضف شيئًا من عندك، ولا تحذف شيئًا.
+2. انقل الكلمات كما هي دون تصحيح لغوي أو إعادة صياغة، ولا تضف شيئًا من عندك، ولا تحذف شيئًا من النص.
 3. انقل التشكيل (الحركات والشدة والتنوين) حيث يظهر مطبوعًا فقط.
 4. الآيات القرآنية: اكتبها بين القوسين ﴿ ﴾ برسمها الصحيح الكامل كما في المصحف، مع التشكيل إن كانت مشكولة في الصفحة. إن ظهر رقم الحاشية بعدها فأبقه.
 5. الأحاديث والأقوال المنقولة: أبقها بين علامات التنصيص أو الأقواس كما في الصفحة.
@@ -52,7 +53,7 @@ const PROMPT = `أنت خبير في قراءة الكتب العربية الم
 7. اجمع أسطر الفقرة الواحدة في سطر واحد، وافصل بين الفقرات بسطر فارغ. أزل الكشيدة (ـــ) من داخل الكلمات.
 8. الحواشي (الهوامش أسفل الصفحة): ضعها في آخر النص بعد سطر فيه "ـــــــــــ" فقط، كل حاشية في سطر يبدأ برقمها بين قوسين مثل (1).
 9. أرقام الحواشي داخل المتن: اكتبها بين قوسين بعد الكلمة مباشرة مثل (1).
-10. لا تكتب رقم الصفحة ولا رأس الصفحة المكرر في أعلاها (عنوان المبحث المتكرر) إلا إن كان جزءًا من المتن.
+10. احذف ما ليس من النص: رقم الصفحة، ورأس الصفحة المكرر في أعلاها (عنوان المبحث المتكرر)، والزخارف والإطارات والشعارات، وأي رموز أو حروف شاردة لا معنى لها.
 11. الرموز مثل ﷺ و﵁ و﵀: اكتبها برموزها العربية أو بعبارتها (صلى الله عليه وسلم، رضي الله عنه، رحمه الله) كما يقتضي السياق.
 12. إن كانت الصفحة فارغة أو صورة بلا نص فاكتب: [صفحة بلا نص]
 أخرج النص فقط، بلا أي مقدمة أو تعليق أو تنسيق Markdown غير ما ذُكر.`;
@@ -117,21 +118,34 @@ Deno.serve(async (req) => {
       typeof body.title === "string" && body.title ? `عنوان الكتاب: ${body.title.slice(0, 200)}` : "",
       hint ? `للمساعدة فقط، هذا نص استُخرج آليًا من الصفحة نفسها وقد يحتوي أخطاء في الحروف أو المسافات أو ترتيب الأسطر، والمرجع هو الصفحة نفسها:\n<<<\n${hint}\n>>>` : "",
     ].filter(Boolean).join("\n\n");
-    const r = await fetch(`${API}/models/${encodeURIComponent(model)}:generateContent`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-goog-api-key": s.gemini_key },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: PROMPT }] },
-        contents: [{ role: "user", parts: [{ inline_data: { mime_type: mime, data } }, { text: ctx || "انسخ نص هذه الصفحة." }] }],
-        generationConfig: { temperature: 0.1, maxOutputTokens: 16384 },
-      }),
+    // النسخ لا يحتاج تفكيرًا طويلًا: نطلب أقل تفكير ليكون أسرع، فإن رفض النموذج الإعداد أعدنا بدونه
+    const mk = (fast: boolean) => JSON.stringify({
+      systemInstruction: { parts: [{ text: PROMPT }] },
+      contents: [{ role: "user", parts: [{ inline_data: { mime_type: mime, data } }, { text: ctx || "انسخ نص هذه الصفحة." }] }],
+      generationConfig: { temperature: 0.1, maxOutputTokens: 16384, ...(fast ? { thinkingConfig: { thinkingLevel: "low" } } : {}) },
     });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) return json({ error: "gemini_error", status: r.status, message: j?.error?.message ?? "" }, 502);
-    const cand = j.candidates?.[0];
-    const text = (cand?.content?.parts ?? []).filter((p: any) => !p.thought).map((p: any) => p.text ?? "").join("").trim();
-    if (!text) return json({ error: "empty", reason: cand?.finishReason ?? j.promptFeedback?.blockReason ?? "" }, 502);
-    return json({ text, model, usage: j.usageMetadata ?? null });
+    // نجرّب النموذج المختار، فإن رُفض (غير متاح لهذا المفتاح أو انتهت حصته) ننتقل إلى نماذج أخرى
+    const tries = [model, ...FALLBACKS.filter((m) => m !== model)];
+    let last: any = null;
+    for (const m of tries) {
+      const call = (fast: boolean) => fetch(`${API}/models/${encodeURIComponent(m)}:generateContent`, {
+        method: "POST", headers: { "content-type": "application/json", "x-goog-api-key": s.gemini_key }, body: mk(fast),
+      });
+      let r = await call(true);
+      let j = await r.json().catch(() => ({}));
+      if (r.status === 400 && /think/i.test(j?.error?.message ?? "")) { r = await call(false); j = await r.json().catch(() => ({})); }
+      if (!r.ok) {
+        last = { status: r.status, message: j?.error?.message ?? "", model: m };
+        console.error("gemini", m, r.status, String(last.message).slice(0, 300));
+        if ([400, 401, 403].includes(r.status) && !/model|not found|not supported/i.test(last.message)) break;
+        continue;
+      }
+      const cand = j.candidates?.[0];
+      const text = (cand?.content?.parts ?? []).filter((p: any) => !p.thought).map((p: any) => p.text ?? "").join("").trim();
+      if (!text) { last = { status: 502, message: cand?.finishReason ?? j.promptFeedback?.blockReason ?? "empty", model: m }; console.error("gemini empty", m, last.message); continue; }
+      return json({ text, model: m, usage: j.usageMetadata ?? null });
+    }
+    return json({ error: "gemini_error", status: last?.status, message: `${last?.model}: ${last?.message}` }, 502);
   }
 
   return json({ error: "bad_action" }, 400);
