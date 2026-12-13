@@ -8,7 +8,7 @@ function gidMap(buf){
     if(pid===3&&(eid===1||eid===10)&&(f===4||f===12)&&(!best||f===12))best={o,f}}
   if(!best)throw new Error('cmap');
   // الأفضلية: الحروف العربية الأساسية، ثم الحركات، ثم أشكال العرض، ثم غيرها (وأبعد الحروف الفارسية)
-  const rank=c=>c>=0x621&&c<=0x64A?0:c>=0x64B&&c<=0x652?1:c>=0xFE70&&c<=0xFEFC?2:c>=0xFB50&&c<=0xFDFF?3:c>=0xE000&&c<=0xF8FF?9:c>=0x671&&c<=0x6FF?5:4;
+  const rank=c=>c===0x20?-1:c>=0x621&&c<=0x64A?0:c>=0x64B&&c<=0x652?1:c>=0xFE70&&c<=0xFEFC?2:c>=0xFB50&&c<=0xFDFF?3:c>=0xE000&&c<=0xF8FF?9:c>=0x671&&c<=0x6FF?5:4;
   const g2c={};const add=(c,g)=>{if(!g||c===0xFFFF||rank(c)===9)return;const p=g2c[g];if(p===undefined||rank(c)<rank(p)||rank(c)===rank(p)&&c<p)g2c[g]=c};
   const o=best.o;
   if(best.f===4){const sx2=v.getUint16(o+6),e0=o+14,s0=e0+sx2+2,d0=s0+sx2,r0=d0+sx2;
